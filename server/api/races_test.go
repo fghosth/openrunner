@@ -17,6 +17,13 @@ import (
 
 // 赛历接口测试：上游一律 httptest 回放，绝不碰真实站点。
 
+// raceYear / raceDate 是假上游的日期基准。**必须跟着今天走**：core/races 的
+// keepYear 只留「当年及以后」，夹具里写死 2026 的话，日历一翻到 2027 这些行
+// 会被全部过滤掉，测试变成「一条都没导入」—— 线上什么都没坏，只红测试。
+var raceYear = time.Now().Format("2006")
+
+func raceDate(md string) string { return raceYear + "-" + md }
+
 // fakeRacesUpstream 回放两页赛历，并统计被请求了几次。
 func fakeRacesUpstream(t *testing.T, hits *atomic.Int32, fail bool) {
 	t.Helper()
@@ -41,13 +48,13 @@ func fakeRacesUpstream(t *testing.T, hits *atomic.Int32, fail bool) {
 		}
 		if pageNo <= 1 {
 			fmt.Fprintf(w, `{"success":true,"data":{"pageNo":1,"pageCount":2,"results":[%s,%s]}}`,
-				row("1", "广州马拉松", "2026-12-01", "广东省/广州市/天河区", `["全程","半程"]`, "A"),
-				row("2", "深圳半马", "2026-11-01", "广东省/深圳市/", `["半程"]`, "B"))
+				row("1", "广州马拉松", raceDate("12-01"), "广东省/广州市/天河区", `["全程","半程"]`, "A"),
+				row("2", "深圳半马", raceDate("11-01"), "广东省/深圳市/", `["半程"]`, "B"))
 			return
 		}
 		fmt.Fprintf(w, `{"success":true,"data":{"pageNo":2,"pageCount":2,"results":[%s,%s]}}`,
-			row("3", "南京 10K", "2026-10-01", "江苏省/南京市/", `["10公里"]`, ""),
-			row("4", "成都欢乐跑", "2026-09-01", "四川省/成都市/", `["5公里"]`, "A")) // 应被过滤掉
+			row("3", "南京 10K", raceDate("10-01"), "江苏省/南京市/", `["10公里"]`, ""),
+			row("4", "成都欢乐跑", raceDate("09-01"), "四川省/成都市/", `["5公里"]`, "A")) // 应被过滤掉
 	}))
 	t.Cleanup(srv.Close)
 	old := racesBaseURL
@@ -116,7 +123,7 @@ func TestRacesRefreshSummaryAndList(t *testing.T) {
 		if gz.Name != "广州市" || len(gz.Districts) != 1 || gz.Districts[0].Name != "天河区" {
 			t.Errorf("市/区树不对: %+v", gz)
 		}
-		if len(sum.Years) == 0 || sum.Years[0] != 2026 {
+		if len(sum.Years) == 0 || sum.Years[0] != time.Now().Year() {
 			t.Errorf("年份列表不对: %v", sum.Years)
 		}
 	})
@@ -129,7 +136,7 @@ func TestRacesRefreshSummaryAndList(t *testing.T) {
 			t.Fatalf("广东省应有 2 场，实际 %d: %s", len(list), w.Body.String())
 		}
 		// 日期倒序：最近的比赛在最前
-		if list[0].Date != "2026-12-01" {
+		if list[0].Date != raceDate("12-01") {
 			t.Errorf("应按日期倒序，首条 %s", list[0].Date)
 		}
 		w2 := do(h, http.MethodGet, "/api/races?category=10k", token, "")
@@ -265,5 +272,151 @@ func TestRacesRefreshRejectsUnknownCategory(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &list)
 	if len(list) != 3 {
 		t.Errorf("非法项目应被忽略（等价于不限项目，共 3 条），实际 %d", len(list))
+	}
+}
+
+// fakeRacesUpstreamEmpty 回放「上游正常答话、但一条当年及以后的都没有」。
+// 这是跨年那几周的真实形态：田协 2026 目录 2025-12-19 才公布，
+// 而 1 月初整张赛历里就是没有次年比赛。
+func fakeRacesUpstreamEmpty(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"success":true,"code":0,"msg":"SUCCESS","data":`+
+			`{"pageNo":0,"pageSize":200,"pageCount":0,"totalCount":0,"results":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	old := racesBaseURL
+	racesBaseURL = srv.URL
+	t.Cleanup(func() { racesBaseURL = old })
+}
+
+// 空窗护栏：上游一条当年及以后的都没拉到时**不许**整表替换。
+// 整表替换是先删后插，拿空列表去换会把现有赛历删光，地图页要空白到
+// 田协公布次年目录为止（可能几周）。这条测试钉住「宁可不更新也不清空」。
+func TestRacesRefreshKeepsCalendarDuringYearGap(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	fakeRacesUpstream(t, nil, false)
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("首次刷新应成功: %d %s", w.Code, w.Body.String())
+	}
+	before, err := store.CountRaceEvents(db.Gorm())
+	if err != nil || before != 3 {
+		t.Fatalf("前置条件：库里应有 3 场，实际 %d (err %v)", before, err)
+	}
+
+	fakeRacesUpstreamEmpty(t)
+	w := do(h, http.MethodPost, "/api/races/refresh", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("空窗不是故障，期望 200, 得到 %d: %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Imported int    `json:"imported"`
+		Note     string `json:"note"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Imported != 0 {
+		t.Errorf("空窗期一条都没拉到，imported 应为 0，实际 %d", res.Imported)
+	}
+	if res.Note == "" {
+		t.Error("刷新结果要说明为什么没更新，否则按钮只写着「已更新 0 场」")
+	}
+	if n, _ := store.CountRaceEvents(db.Gorm()); n != before {
+		t.Errorf("空窗期不许清空赛历：期望 %d 场，实际 %d", before, n)
+	}
+
+	// 页面靠 summary.note 解释「看到的是旧数据」
+	var sum struct {
+		Note      string `json:"note"`
+		LastError string `json:"lastError"`
+	}
+	if err := json.Unmarshal(do(h, http.MethodGet, "/api/races/summary", token, "").Body.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Note == "" {
+		t.Errorf("summary 应带空窗说明: %+v", sum)
+	}
+	// 上游正常答话了，只是没跨年 —— 这是状态不是故障，红字告警该让位
+	if sum.LastError != "" {
+		t.Errorf("空窗不该留 lastError，实际 %q", sum.LastError)
+	}
+
+	// 上游恢复之后必须照常替换，并把说明一起清掉，否则护栏会变成永久缓存
+	fakeRacesUpstream(t, nil, false)
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("上游恢复后刷新应成功: %d %s", w.Code, w.Body.String())
+	}
+	if m, err := store.GetRaceCalendarMeta(db.Gorm()); err != nil || m.Note != "" {
+		t.Errorf("成功更新后应清空 note: %+v err %v", m, err)
+	}
+}
+
+// 跨年那周重启：库里全是去年的比赛，自愈必须**跳过**清理。
+// 删掉旧年份会让赛历空到上游公布次年目录为止，不删只是多留一版旧数据。
+func TestRaceSchedulerSkipsSelfHealDuringYearGap(t *testing.T) {
+	_, db := newTestServer(t)
+	lastYear := time.Now().Year() - 1
+	rows := []store.RaceEventModel{
+		{RaceID: "old-1", Name: "去年的一场", Date: fmt.Sprintf("%d-11-01", lastYear),
+			Year: lastYear, Province: "广东省", City: "广州市", Categories: "full"},
+		{RaceID: "old-2", Name: "去年的另一场", Date: fmt.Sprintf("%d-03-01", lastYear),
+			Year: lastYear, Province: "江苏省", City: "南京市", Categories: "half"},
+	}
+	if _, err := store.ReplaceRaceEvents(db.Gorm(), rows); err != nil {
+		t.Fatal(err)
+	}
+
+	var hits atomic.Int32
+	fakeRacesUpstream(t, &hits, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartRaceCalendarScheduler(ctx, db.Gorm(), time.Hour)
+	time.Sleep(300 * time.Millisecond)
+
+	if n, _ := store.CountRaceEvents(db.Gorm()); n != 2 {
+		t.Errorf("空窗期自愈不该清空赛历，实际剩 %d 场", n)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("表非空时不该立刻打上游，实际打了 %d 次", hits.Load())
+	}
+	m, err := store.GetRaceCalendarMeta(db.Gorm())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Note == "" {
+		t.Error("跳过自愈要留下说明，否则用户只看到一屏去年的比赛")
+	}
+}
+
+// 对照组：当年有数据时自愈照常清旧年份。护栏只拦「删完就空表」那一种，
+// 不能顺手把正常的自愈也关掉。
+func TestRaceSchedulerSelfHealsWhenCurrentYearExists(t *testing.T) {
+	_, db := newTestServer(t)
+	year := time.Now().Year()
+	rows := []store.RaceEventModel{
+		{RaceID: "old", Name: "去年的一场", Date: fmt.Sprintf("%d-11-01", year-1),
+			Year: year - 1, Province: "广东省", City: "广州市", Categories: "full"},
+		{RaceID: "cur", Name: "今年的一场", Date: fmt.Sprintf("%d-11-01", year),
+			Year: year, Province: "江苏省", City: "南京市", Categories: "full"},
+	}
+	if _, err := store.ReplaceRaceEvents(db.Gorm(), rows); err != nil {
+		t.Fatal(err)
+	}
+	fakeRacesUpstream(t, nil, false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartRaceCalendarScheduler(ctx, db.Gorm(), time.Hour)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, _ := store.CountRaceEventsBeforeYear(db.Gorm(), year); n == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n, _ := store.CountRaceEventsBeforeYear(db.Gorm(), year); n != 0 {
+		t.Errorf("当年有数据时自愈应清掉旧年份，实际剩 %d 行", n)
 	}
 }

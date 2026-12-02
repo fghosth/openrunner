@@ -857,6 +857,9 @@ export type RaceSummary = {
   total: number
   lastSyncAt: number
   lastError: string
+  /** 同步状态的中性说明（如「上游还没公布次年赛历，已沿用上次数据」）。
+   *  与 lastError 分开：那个是红字故障，这个是灰字状态，每年跨年都会出现一次。 */
+  note?: string
 }
 
 function raceQs(q: Record<string, string | number | undefined>): string {
@@ -886,6 +889,8 @@ export const races = {
       imported: number
       registrations: number
       regNote?: string
+      /** 本次刷新没更新的原因（空窗），见 RaceSummary.note */
+      note?: string
       lastSyncAt: number
     }>('/api/races/refresh', { method: 'POST' }),
 }

@@ -205,10 +205,10 @@ func TestRaceCalendarMeta(t *testing.T) {
 	if m.LastSyncAt != 0 {
 		t.Errorf("新装实例应是零值: %+v", m)
 	}
-	if err := SaveRaceCalendarMeta(db, 1700000000, 2956, ""); err != nil {
+	if err := SaveRaceCalendarMeta(db, 1700000000, 2956, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveRaceCalendarMeta(db, 1700003600, 2960, "上游超时"); err != nil {
+	if err := SaveRaceCalendarMeta(db, 1700003600, 2960, "上游超时", "上游赛历暂无 2027 年及以后的场次"); err != nil {
 		t.Fatal(err)
 	}
 	m, err = GetRaceCalendarMeta(db)
@@ -217,6 +217,20 @@ func TestRaceCalendarMeta(t *testing.T) {
 	}
 	if m.LastSyncAt != 1700003600 || m.Total != 2960 || m.LastError != "上游超时" {
 		t.Errorf("meta 更新不对: %+v", m)
+	}
+	if m.Note == "" {
+		t.Errorf("note 要存得下来（空窗说明要靠它跨请求显示）: %+v", m)
+	}
+	// 两个文案字段都是**整字段覆盖**：一次成功更新必须把上次的告警与空窗说明
+	// 一起清掉，否则页面会永远挂着「上游超时」。
+	if err := SaveRaceCalendarMeta(db, 1700007200, 2960, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if m, err = GetRaceCalendarMeta(db); err != nil {
+		t.Fatal(err)
+	}
+	if m.LastError != "" || m.Note != "" {
+		t.Errorf("传空串就该清空，实际还留着: %+v", m)
 	}
 }
 
