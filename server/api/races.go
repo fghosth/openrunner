@@ -56,6 +56,10 @@ type RaceRefreshResult struct {
 	// 但也不能装成成功 —— 空着就是真的没出错。
 	RegNote    string `json:"regNote,omitempty"`
 	LastSyncAt int64  `json:"lastSyncAt"`
+	// Note 是这次刷新的中性说明（目前只有「上游还没跨年」一种）。
+	// 与 RegNote 一样是直接给用户看的文案，走 note 而不是 error：
+	// 空窗每年冬天都发生一次，标红会让人去查一个不存在的故障。
+	Note string `json:"note,omitempty"`
 }
 
 // RefreshRaceCalendar 拉一次全量并整表替换。手动与定时共用这一份实现。
@@ -78,7 +82,7 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 		if len(msg) > 480 {
 			msg = msg[:480]
 		}
-		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, msg)
+		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, msg, meta.Note)
 		return nil, err
 	}
 	rows := make([]store.RaceEventModel, 0, len(list))
@@ -89,16 +93,36 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 			Categories: races.JoinCategories(r.Categories), Scale: r.Scale,
 		})
 	}
+	// 空窗护栏：一条「当年及以后」都没拉到 = 上游还没跨年，不是今年没有比赛。
+	// 田协每年 12 月中旬到次年 1 月才公布次年目录（2026 目录是 2025-12-19 发的），
+	// 而整表替换是**先删后插**，拿空列表去替换会把现有赛历删光，地图页要空白好几周。
+	// 宁可不更新也不清空 —— 与 core/zuicool 的 ErrNoCards 是同一条纪律：
+	// 抓取器坏掉的样子就是「一切正常，结果为空」。
+	if len(rows) == 0 {
+		note := calendarGapNote(time.Now().Year())
+		// 上游答话了（没被风控），所以清掉 lastError；LastSyncAt 不动 ——
+		// 它表示「库里这份数据是哪次成功写入的」，这次什么都没写。
+		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, "", note)
+		return &RaceRefreshResult{Note: note, LastSyncAt: meta.LastSyncAt}, nil
+	}
 	n, err := store.ReplaceRaceEvents(db, rows)
 	if err != nil {
-		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, "写入失败: "+err.Error())
+		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, "写入失败: "+err.Error(), meta.Note)
 		return nil, err
 	}
 	at := time.Now().Unix()
-	if err := store.SaveRaceCalendarMeta(db, at, n, ""); err != nil {
+	if err := store.SaveRaceCalendarMeta(db, at, n, "", ""); err != nil {
 		return nil, err
 	}
 	return &RaceRefreshResult{Imported: n, LastSyncAt: at}, nil
+}
+
+// calendarGapNote 是「上游还没跨年」时给用户看的说明。
+//
+// 每年 12 月到次年 1 月都会命中一次，所以它是状态不是故障：措辞要给出下一步
+// （等田协公布目录）并说清现在看到的是旧数据，而不是让人以为同步坏了。
+func calendarGapNote(year int) string {
+	return fmt.Sprintf("上游赛历暂无 %d 年及以后的场次（田协通常在 12 月中旬至次年 1 月公布次年目录），已沿用上次数据", year)
 }
 
 // StartRaceCalendarScheduler 启动赛历定期更新循环（由 main 调用一次，ctx 取消即停）。
@@ -113,11 +137,26 @@ func StartRaceCalendarScheduler(ctx context.Context, db *gorm.DB, interval time.
 		// 旧年份自愈：keepYear 只过滤新拉的数据，而下面只在**空表**时补拉，
 		// 所以升级前同步过的实例会把旧年份挂到下一次定时替换（最长 7 天）。
 		// 启动时直接清掉 —— 删的正是 keepYear 下次也不会留下的行，幂等且不用打上游。
-		if n, err := store.CountRaceEventsBeforeYear(db, time.Now().Year()); err == nil && n > 0 {
-			if del, err := store.DeleteRaceEventsBeforeYear(db, time.Now().Year()); err == nil {
-				log.Printf("赛历自愈：清掉早于 %d 年的残留 %d 行", time.Now().Year(), del)
-			} else {
-				log.Printf("赛历自愈失败（清旧年份）: %v", err)
+		year := time.Now().Year()
+		if n, err := store.CountRaceEventsBeforeYear(db, year); err == nil && n > 0 {
+			// 自愈也要过空窗护栏：跨年那几周库里全是去年的比赛，删完就空表，
+			// 而上游这时候一条当年的都没有（要等次年目录公布）。删了要空几周，
+			// 不删只是多留一版旧赛历 —— 后者明显更可接受。
+			keep, kerr := store.CountRaceEventsFromYear(db, year)
+			switch {
+			case kerr != nil:
+				log.Printf("赛历自愈失败（数当年场次）: %v", kerr)
+			case keep == 0:
+				if meta, err := store.GetRaceCalendarMeta(db); err == nil {
+					_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, meta.LastError, calendarGapNote(year))
+				}
+				log.Printf("赛历自愈跳过：库里没有 %d 年的比赛，删掉旧年份会让赛历空到上游公布次年目录", year)
+			default:
+				if del, err := store.DeleteRaceEventsBeforeYear(db, year); err == nil {
+					log.Printf("赛历自愈：清掉早于 %d 年的残留 %d 行", year, del)
+				} else {
+					log.Printf("赛历自愈失败（清旧年份）: %v", err)
+				}
 			}
 		}
 		// 空表先拉一次：否则新装实例的地图要空整整一周，看起来像坏了

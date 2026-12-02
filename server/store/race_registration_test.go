@@ -108,4 +108,12 @@ func TestDeleteRaceEventsBeforeYear(t *testing.T) {
 	if left != 1 {
 		t.Errorf("剩 %d 行，应为 1（只该留下 2026 的）", left)
 	}
+	// 空窗护栏的判据：删完还剩多少「当年及以后」。这里只剩 2026 那一场，
+	// 2027 一条都没有 —— 调度器据此判断清旧年份会不会把赛历直接清空。
+	if n, err := CountRaceEventsFromYear(db, 2026); err != nil || n != 1 {
+		t.Errorf("2026 及以后应为 1 行（err %v），实际 %d", err, n)
+	}
+	if n, err := CountRaceEventsFromYear(db, 2027); err != nil || n != 0 {
+		t.Errorf("2027 及以后应为 0 行（err %v），实际 %d", err, n)
+	}
 }

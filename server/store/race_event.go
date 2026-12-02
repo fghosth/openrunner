@@ -57,6 +57,11 @@ type RaceCalendarMetaModel struct {
 	LastSyncAt int64  `json:"lastSyncAt"`
 	Total      int    `json:"total"`
 	LastError  string `gorm:"size:512" json:"lastError"`
+	// Note 是**中性说明**，不是故障。目前只有一种：上游还没公布次年赛历，
+	// 我们沿用了上次的数据。刻意不与 LastError 混用 —— 那个在前端是红字告警，
+	// 而「12 月到 1 月田协没有次年赛历」是每年都要发生一次的正常状态，
+	// 刷成「更新失败」会让人去查一个根本不存在的故障。
+	Note string `gorm:"size:512" json:"note"`
 }
 
 func (RaceCalendarMetaModel) TableName() string { return "race_calendar_meta" }
@@ -77,8 +82,11 @@ func GetRaceCalendarMeta(db *gorm.DB) (*RaceCalendarMetaModel, error) {
 }
 
 // SaveRaceCalendarMeta 更新同步状态（upsert 单行）。
-func SaveRaceCalendarMeta(db *gorm.DB, lastSyncAt int64, total int, lastErr string) error {
-	m := RaceCalendarMetaModel{ID: raceCalendarMetaID, LastSyncAt: lastSyncAt, Total: total, LastError: lastErr}
+//
+// lastErr 与 note 都是**整字段覆盖**（传空串就是清空），不是「非空才写」。
+// 否则一次成功更新之后，上一次的告警或空窗说明会永远挂在页面上。
+func SaveRaceCalendarMeta(db *gorm.DB, lastSyncAt int64, total int, lastErr, note string) error {
+	m := RaceCalendarMetaModel{ID: raceCalendarMetaID, LastSyncAt: lastSyncAt, Total: total, LastError: lastErr, Note: note}
 	var exists int64
 	if err := db.Model(&RaceCalendarMetaModel{}).Where("id = ?", raceCalendarMetaID).Count(&exists).Error; err != nil {
 		return err
@@ -87,7 +95,7 @@ func SaveRaceCalendarMeta(db *gorm.DB, lastSyncAt int64, total int, lastErr stri
 		return db.Create(&m).Error
 	}
 	return db.Model(&RaceCalendarMetaModel{}).Where("id = ?", raceCalendarMetaID).
-		Updates(map[string]any{"last_sync_at": m.LastSyncAt, "total": m.Total, "last_error": m.LastError}).Error
+		Updates(map[string]any{"last_sync_at": m.LastSyncAt, "total": m.Total, "last_error": m.LastError, "note": m.Note}).Error
 }
 
 // ReplaceRaceEvents **整表替换**赛历。
@@ -149,6 +157,16 @@ func DeleteRaceEventsBeforeYear(db *gorm.DB, year int) (int64, error) {
 func CountRaceEvents(db *gorm.DB) (int64, error) {
 	var n int64
 	err := db.Model(&RaceEventModel{}).Count(&n).Error
+	return n, err
+}
+
+// CountRaceEventsFromYear 数出「某年及以后」的场次，即这一版赛历还剩多少有用数据。
+//
+// 它是空窗护栏的判据：跨年那几周上游一条当年的都还没有，这时候清旧年份
+// 等于把赛历清空好几周，所以先问一句「删完还剩不剩东西」。
+func CountRaceEventsFromYear(db *gorm.DB, year int) (int64, error) {
+	var n int64
+	err := db.Model(&RaceEventModel{}).Where("year >= ?", year).Count(&n).Error
 	return n, err
 }
 
@@ -266,6 +284,8 @@ type RaceMapSummary struct {
 	Total      int             `json:"total"`
 	LastSyncAt int64           `json:"lastSyncAt"`
 	LastError  string          `json:"lastError"`
+	// Note 是同步状态的中性说明（见 RaceCalendarMetaModel.Note）。
+	Note string `json:"note"`
 }
 
 // RaceSummary 算出省 → 市 → 区 的场次树。
@@ -381,6 +401,7 @@ func RaceSummary(db *gorm.DB, f RaceFilter) (*RaceMapSummary, error) {
 	if meta, err := GetRaceCalendarMeta(db); err == nil {
 		out.LastSyncAt = meta.LastSyncAt
 		out.LastError = meta.LastError
+		out.Note = meta.Note
 	}
 	return out, nil
 }

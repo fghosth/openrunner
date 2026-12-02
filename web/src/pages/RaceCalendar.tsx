@@ -191,9 +191,12 @@ export default function RaceCalendar() {
       // 报名那一步失败不能混在「已更新」里 —— 赛历新了、窗口还是旧的，
       // 说「已更新」就是在骗人，所以分开报。
       setNote(
-        res.regNote
-          ? t('racesUpdatedRegFailed', { n: res.imported, err: res.regNote })
-          : t('racesUpdated', { n: res.imported, reg: res.registrations }),
+        // 空窗（上游还没跨年）时 imported 是 0，「已更新 0 场」会让人以为坏了，
+        // 后端那句说明才讲清了原因，优先它。
+        res.note ??
+          (res.regNote
+            ? t('racesUpdatedRegFailed', { n: res.imported, err: res.regNote })
+            : t('racesUpdated', { n: res.imported, reg: res.registrations })),
       )
       await refreshSummary()
     } catch (e) {
@@ -262,6 +265,9 @@ export default function RaceCalendar() {
       {summary?.lastError && (
         <p className="mb-2 text-sm text-destructive">{t('racesLastError', { err: summary.lastError })}</p>
       )}
+      {/* 跨年空窗：看到的是上一版赛历，数据旧但没坏，所以是灰字不是红字。
+          文案由后端给（与 lastError 同一套先例），不在前端再拼一遍。 */}
+      {summary?.note && <p className="mb-2 text-sm text-muted-foreground">{summary.note}</p>}
 
       {summary && summary.total > 0 && <RaceStrip races={allEvents} today={today} />}
 
