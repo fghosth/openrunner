@@ -29,7 +29,11 @@ type RaceEventModel struct {
 	District   string `gorm:"size:32" json:"district"`
 	Categories string `gorm:"size:32" json:"categories"` // "full,half,10k"
 	Scale      string `gorm:"size:64" json:"scale"`
-	FetchedAt  int64  `json:"fetchedAt"`
+	// Source 是这一行从哪来：runchina（田协赛历，赛历脊柱）/ zuicool
+	// （空窗期补的次年赛历，票 06）。空串是加列之前的存量行，一律按田协理解。
+	// 有了来源分区替换（ReplaceRaceEventsFromSource），两个源才敢共用这张表。
+	Source    string `gorm:"size:16;index" json:"source"`
+	FetchedAt int64  `json:"fetchedAt"`
 	// Registration 是外挂的报名信息（最酷），**不是本表的列**：赛历整表替换会重建行，
 	// 报名信息来自另一个源、按 race_id 单独存表，读列表时再挂上来。
 	// gorm:"-" 让它不参与建表与读写，encoding/json 照常序列化。
@@ -122,6 +126,52 @@ func ReplaceRaceEvents(db *gorm.DB, rows []RaceEventModel) (int, error) {
 			}
 			if err := tx.Create(rows[i:end]).Error; err != nil {
 				return fmt.Errorf("写入第 %d~%d 条失败: %w", i, end, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
+// race_events.source 的取值。
+const (
+	// RaceSourceRunchina 是田协赛历（中国马拉松官网），赛历的唯一脊柱。
+	RaceSourceRunchina = "runchina"
+	// RaceSourceZuicool 是空窗期从最酷报名页补进来的次年赛历（票 06）。
+	// 它只在田协那一版赛历里**完全没有那一年**时存在，田协一公布就整批撤掉。
+	RaceSourceZuicool = "zuicool"
+)
+
+// ReplaceRaceEventsFromSource **只替换某一个来源**的赛历行，别的来源一行不碰。
+//
+// 田协继续走 ReplaceRaceEvents（整表替换），最酷只拥有自己那几行。
+// 传空 rows 的含义是「这个来源现在没有东西」—— 空窗期一结束（田协公布次年目录），
+// 补位行必须自动消失，而不是靠人去清表，否则赛历会常年挂着两份同一场比赛。
+func ReplaceRaceEventsFromSource(db *gorm.DB, source string, rows []RaceEventModel) (int, error) {
+	now := db.NowFunc().Unix()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("source = ?", source).Delete(&RaceEventModel{}).Error; err != nil {
+			return err
+		}
+		for i := range rows {
+			rows[i].ID = 0
+			rows[i].Source = source
+			rows[i].FetchedAt = now
+		}
+		const batch = 200
+		for i := 0; i < len(rows); i += batch {
+			end := i + batch
+			if end > len(rows) {
+				end = len(rows)
+			}
+			if len(rows[i:end]) == 0 {
+				continue
+			}
+			if err := tx.Create(rows[i:end]).Error; err != nil {
+				return fmt.Errorf("写入 %s 第 %d~%d 条失败: %w", source, i, end, err)
 			}
 		}
 		return nil

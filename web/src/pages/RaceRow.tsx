@@ -37,6 +37,16 @@ export default function RaceRow({
           <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
             {race.name}
           </span>
+          {/* 空窗补录（票 06）：田协还没公布这一年，这场只由最酷报名页背书，
+              不能和田协确认过的那些长得一模一样。悬停给完整原因。 */}
+          {race.source === 'zuicool' && (
+            <span
+              title={t('racesFromZuicoolHint')}
+              className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+            >
+              {t('racesFromZuicool')}
+            </span>
+          )}
           {race.grade && (
             <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive">
               {race.grade}

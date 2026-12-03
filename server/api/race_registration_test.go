@@ -333,3 +333,162 @@ func TestRefreshRaceRegistrations_partialOnBudgetExhausted(t *testing.T) {
 		t.Errorf("第二场没抓到，不该有记录：%+v", got["r-b"])
 	}
 }
+
+// ---------------- 空窗补位（票 06）----------------
+
+// nextYearDate 是明年某一天，保证它落在「田协还没公布」的那一年。
+func nextYearDate(md string) string {
+	return fmt.Sprintf("%d-%s", time.Now().Year()+1, md)
+}
+
+// fakeZuicoolNextYear 播两张**明年**的卡片：一张公路全马（该补进赛历）、
+// 一张越野（不该）。这就是跨年那几周的真实形态：田协一条明年比赛都没有，
+// 而最酷已经挂着明年的报名页了。
+func fakeZuicoolNextYear(t *testing.T) {
+	t.Helper()
+	dotted := strings.ReplaceAll(nextYearDate("01-10"), "-", ".")
+	card := func(id, title, addr string) string {
+		return `<div class="event-body">
+<a href="https://zuicool.com/event/` + id + `" class="event-a">` + title + `</a>
+<div class="info"><p>` + dotted + ` 07:00 &middot; ` + addr + `</p></div>
+<span>报名截止：12-20 22:00</span><a class="status_bth">点此报名</a></div>`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/events":
+			fmt.Fprint(w, `<html>`+
+				card("70001", "2027测试山城马拉松", "重庆 南岸区 南滨路")+
+				card("70002", "2027测试山野越野赛", "浙江 杭州市 西湖区")+
+				`</html>`)
+		case "/event/70001":
+			fmt.Fprint(w, `<html><head><meta name="description" content="赛事规模26000人；2026年12月01日10:00至12月20日22:00开放报名"></head>
+<body><h1><a href="https://zuicool.com/event/70001">2027测试山城马拉松</a></h1>
+<div class="pkgs-list"><div class="pkg2"><h4 class="name">马拉松</h4>
+<div class="price">200.00</div>
+<a href="https://reg.zuicool.com/70001/1" class="reg-btn">一键报名</a></div></div></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := zuicoolBaseURL
+	zuicoolBaseURL = srv.URL
+	t.Cleanup(func() { zuicoolBaseURL = old })
+}
+
+// fakeRacesUpstreamNextYear 回放「当年 + 明年都有」的田协赛历：空窗结束的样子。
+func fakeRacesUpstreamNextYear(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"success":true,"data":{"pageNo":1,"pageCount":1,"results":[
+			{"raceId":1,"raceName":"广州马拉松","raceGrade":"A","raceTime":"%s","raceAddress":"广东省/广州市/天河区","raceItem":"[\"全程\"]","raceScale":null},
+			{"raceId":2,"raceName":"2027明年马拉松","raceGrade":"A","raceTime":"%s","raceAddress":"重庆市/重庆市/南岸区","raceItem":"[\"全程\"]","raceScale":null}]}}`,
+			raceDate("12-01"), nextYearDate("01-10"))
+	}))
+	t.Cleanup(srv.Close)
+	old := racesBaseURL
+	racesBaseURL = srv.URL
+	t.Cleanup(func() { racesBaseURL = old })
+}
+
+func listRaceRows(t *testing.T, db *store.DB) map[string]store.RaceEventModel {
+	t.Helper()
+	all, err := store.ListRaceEvents(db.Gorm(), store.RaceFilter{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]store.RaceEventModel, len(all))
+	for _, r := range all {
+		out[r.RaceID] = r
+	}
+	return out
+}
+
+// 空窗补位的完整一轮：田协缺明年 → 最酷补上；田协公布明年 → 补位整批撤掉。
+func TestRaceCalendarGapFillFromZuicool(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	fakeRacesUpstream(t, nil, false) // 田协：只有当年
+	fakeZuicoolNextYear(t)           // 最酷：明年已经在收报名
+
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("刷新失败: %d %s", w.Code, w.Body.String())
+	}
+
+	rows := listRaceRows(t, db)
+	gap, ok := rows["zc:70001"]
+	if !ok {
+		t.Fatalf("空窗年份的公路赛该补进赛历，实际 %+v", rows)
+	}
+	// 省名必须是 GeoJSON 的全名，否则地图上那块地点不亮
+	if gap.Province != "重庆市" || gap.City != "重庆市" || gap.District != "南岸区" {
+		t.Errorf("省市区归一不对: %+v", gap)
+	}
+	if gap.Categories != "full" {
+		t.Errorf("项目该是全马，实际 %q", gap.Categories)
+	}
+	if gap.Source != store.RaceSourceZuicool {
+		t.Errorf("来源该标成 zuicool，实际 %q", gap.Source)
+	}
+	if _, bad := rows["zc:70002"]; bad {
+		t.Error("越野赛不该进马拉松赛历")
+	}
+	// 补位的意义就在于带着窗口和价格
+	regs, err := store.RaceRegistrationsByRaceIDs(db.Gorm(), []string{"zc:70001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, has := regs["zc:70001"]
+	if !has {
+		t.Fatal("补位场次该挂着报名信息，否则补它干嘛")
+	}
+	if reg.MinPrice != 200 || reg.RegEnd == "" {
+		t.Errorf("报名窗口/价格没拿到: %+v", reg)
+	}
+	// 田协那 3 场该原样留着
+	if n := len(rows); n != 4 {
+		t.Errorf("应 3 场田协 + 1 场补位，实际 %d 场", n)
+	}
+	m, err := store.GetRaceCalendarMeta(db.Gorm())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.Note, "补 1 场") || !strings.Contains(m.Note, "田协") {
+		t.Errorf("同步说明要讲清这些是补的、不是田协确认的，实际 %q", m.Note)
+	}
+
+	// 田协公布次年目录：空窗结束，补位必须整批撤掉，不能留两份同一场比赛
+	fakeRacesUpstreamNextYear(t)
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("空窗结束后刷新失败: %d %s", w.Code, w.Body.String())
+	}
+	rows = listRaceRows(t, db)
+	if _, bad := rows["zc:70001"]; bad {
+		t.Error("田协已公布明年赛历，补位行该撤掉")
+	}
+	if _, ok := rows["2"]; !ok {
+		t.Errorf("田协的明年那场该在，实际 %+v", rows)
+	}
+	if m, _ = store.GetRaceCalendarMeta(db.Gorm()); m.Note != "" {
+		t.Errorf("空窗结束后说明该清空，实际 %q", m.Note)
+	}
+}
+
+// 已经配到田协宿主的卡片不能再补一份，否则同一场比赛在赛历里出现两次。
+func TestRaceCalendarGapFillSkipsMatchedEntries(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	fakeRacesUpstreamNextYear(t) // 明年那场田协已经有了
+	fakeZuicoolNextYear(t)       // 最酷也有（标题不同但同日，会被配上）
+
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("刷新失败: %d %s", w.Code, w.Body.String())
+	}
+	rows := listRaceRows(t, db)
+	if _, bad := rows["zc:70001"]; bad {
+		t.Errorf("田协已有同年赛历，不该再补位: %+v", rows)
+	}
+	if m, _ := store.GetRaceCalendarMeta(db.Gorm()); m.Note != "" {
+		t.Errorf("没有空窗就不该有补位说明，实际 %q", m.Note)
+	}
+}

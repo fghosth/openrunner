@@ -60,6 +60,27 @@ func fakeRacesUpstream(t *testing.T, hits *atomic.Int32, fail bool) {
 	old := racesBaseURL
 	racesBaseURL = srv.URL
 	t.Cleanup(func() { racesBaseURL = old })
+	// 赛历刷新会**串联**报名刷新，所以每个用田协假上游的测试都会顺带打一次最酷。
+	// 不一起钉住就等于测试在打真实站点，还会把真实赛事写进库（票 06 之后是
+	// 真的会写：空窗年份的最酷卡片会落成赛历行）。
+	fakeZuicoolQuiet(t)
+}
+
+// fakeZuicoolQuiet 把最酷指到一个只有一张「配不上、也不该进赛历」的卡片的假站。
+// 标题带「越野」，所以既配不到田协宿主，也过不了 zuicool.TitleCategories。
+func fakeZuicoolQuiet(t *testing.T) {
+	t.Helper()
+	dotted := time.Now().AddDate(0, 0, 1).Format("2006.01.02")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<html><div class="event-body">
+<a href="https://zuicool.com/event/1" class="event-a">测试用越野赛（不该进赛历）</a>
+<div class="info"><p>%s &middot; 浙江 杭州市</p></div>
+<span>报名截止：11-18 12:00</span><a class="status_bth">点此报名</a></div></html>`, dotted)
+	}))
+	t.Cleanup(srv.Close)
+	old := zuicoolBaseURL
+	zuicoolBaseURL = srv.URL
+	t.Cleanup(func() { zuicoolBaseURL = old })
 }
 
 func TestRacesRefreshSummaryAndList(t *testing.T) {

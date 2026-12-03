@@ -833,6 +833,9 @@ export type RaceEvent = {
   scale: string
   /** 报名信息（来源：最酷）。缺席 = 该赛事没在最酷上架，前端据此走「复制去官方渠道」，
    *  而不是显示一个空价格。田协赛历本身不带报名窗口与价格，这层是外挂的。 */
+  /** 这一行从哪来：runchina（田协赛历）/ zuicool（空窗期补录，票 06）。
+   *  补录的场次未经田协确认，前端要标出来，不能和田协确认的混成一种东西。 */
+  source?: string
   registration?: RaceRegistration | null
 }
 

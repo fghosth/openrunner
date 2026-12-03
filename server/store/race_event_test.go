@@ -275,3 +275,69 @@ func TestRaceGradeFilterAndUnlabeled(t *testing.T) {
 		t.Errorf("按「%s」筛应命中空级别那条，实际 %+v", unlabeled, got)
 	}
 }
+
+// 空窗补位（票 06）靠这个函数与田协共用一张表：各来源只管自己那几行。
+func TestReplaceRaceEventsFromSource(t *testing.T) {
+	db := openTestDB(t).Gorm()
+	rc := raceRow("1", "田协的一场", "2026-12-01", "广东省", "广州市", "天河区", "full")
+	rc.Source = RaceSourceRunchina
+	if _, err := ReplaceRaceEvents(db, []RaceEventModel{rc}); err != nil {
+		t.Fatal(err)
+	}
+
+	zc := []RaceEventModel{
+		raceRow("zc:1", "最酷补的一场", "2027-01-10", "重庆市", "重庆市", "南岸区", "full"),
+		raceRow("zc:2", "最酷补的另一场", "2027-03-28", "江苏省", "扬州市", "", "half"),
+	}
+	if n, err := ReplaceRaceEventsFromSource(db, RaceSourceZuicool, zc); err != nil || n != 2 {
+		t.Fatalf("补位写入 %d 条 err=%v", n, err)
+	}
+	all, err := ListRaceEvents(db, RaceFilter{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("应有 3 行（1 田协 + 2 补位），实际 %d", len(all))
+	}
+	for _, r := range all {
+		if r.Source == RaceSourceZuicool && r.FetchedAt == 0 {
+			t.Errorf("补位行该盖上抓取时间: %+v", r)
+		}
+	}
+
+	// 再补一次：只动 zuicool —— 田协那行必须原样留着，上一轮的补位必须消失，
+	// 否则赛历会常年挂着两份同一场比赛。
+	if _, err := ReplaceRaceEventsFromSource(db, RaceSourceZuicool, []RaceEventModel{
+		raceRow("zc:3", "补位换了", "2027-05-23", "甘肃省", "兰州市", "", "full"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ = ListRaceEvents(db, RaceFilter{Limit: 100})
+	if len(all) != 2 {
+		t.Fatalf("替换后应剩 2 行，实际 %d: %+v", len(all), all)
+	}
+	var hasTianxie, hasNew bool
+	for _, r := range all {
+		if r.RaceID == "1" {
+			hasTianxie = true
+		}
+		if r.RaceID == "zc:3" {
+			hasNew = true
+		}
+		if r.RaceID == "zc:1" || r.RaceID == "zc:2" {
+			t.Errorf("上一轮的补位没被换掉: %+v", r)
+		}
+	}
+	if !hasTianxie || !hasNew {
+		t.Errorf("替换不该动别的来源。田协在=%v 新补位在=%v", hasTianxie, hasNew)
+	}
+
+	// 空列表 = 这个来源现在没东西：田协公布次年目录之后就是这么撤掉补位的
+	if n, err := ReplaceRaceEventsFromSource(db, RaceSourceZuicool, nil); err != nil || n != 0 {
+		t.Fatalf("清空补位来源 n=%d err=%v", n, err)
+	}
+	all, _ = ListRaceEvents(db, RaceFilter{Limit: 100})
+	if len(all) != 1 || all[0].RaceID != "1" {
+		t.Errorf("补位应全清、田协该留着，实际 %+v", all)
+	}
+}

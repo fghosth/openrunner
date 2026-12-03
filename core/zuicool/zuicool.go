@@ -76,6 +76,9 @@ type ListEntry struct {
 	RegKind string `json:"regKind"` // start = 报名开始（还没开）；end = 报名截止（正在报）
 	RegAt   string `json:"regAt"`   // YYYY-MM-DDTHH:MM:00，年份由比赛日推（见 resolveYear）
 	Status  string `json:"status"`
+	// Address 是卡片信息行里 `·` 之后的原文（「浙江 宁波市 余姚市 陆埠镇…」）。
+	// 空窗期把最酷当赛历来源用时，这是唯一的地点信息（见 calendar.go）。
+	Address string `json:"address"`
 	URL     string `json:"url"`
 }
 
@@ -148,6 +151,9 @@ var (
 	reDate  = regexp.MustCompile(`(\d{4})\.(\d{2})\.(\d{2})`)
 	// 报名窗口。**月-日 时:分，上游不给年份**。
 	reReg = regexp.MustCompile(`报名(开始|截止)：(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{2})`)
+	// 卡片信息行「2027.01.01 · 浙江 宁波市 余姚市 …」里 `·` 之后那段。
+	// 上游给的是 HTML 实体 `&middot;`，两种写法都认，哪天改了不用再踩一次。
+	reAddr = regexp.MustCompile(`(?s)(?:&middot;|·)\s*([^<]*?)\s*</p>`)
 	// 详情页：meta description 里那句「…；2026年10月28日10:00至11月18日12:00开放报名…」
 	// 比正文散文稳定，优先用它。
 	reDesc     = regexp.MustCompile(`(?s)<meta name="description" content="([^"]*)"`)
@@ -233,6 +239,11 @@ func ParseList(html string) []ListEntry {
 		if rm[1] == "开始" {
 			kind = "start"
 		}
+		addr := ""
+		if am := reAddr.FindStringSubmatch(u); am != nil {
+			// 卡片里那段地址带着缩进与换行，压成单空格才好用（也是 fixture 断言的形态）
+			addr = strings.Join(strings.Fields(am[1]), " ")
+		}
 		status := StatusOpen
 		if strings.Contains(u, "即将报名") {
 			status = StatusSoon
@@ -245,6 +256,7 @@ func ParseList(html string) []ListEntry {
 			RegKind: kind,
 			RegAt:   resolveYear(rm[2], rm[3], rm[4], rm[5], race),
 			Status:  status,
+			Address: addr,
 			URL:     c_eventURL("", id),
 		})
 	}
