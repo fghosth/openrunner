@@ -168,10 +168,10 @@ func (c *Client) now() time.Time {
 	return time.Now()
 }
 
-// keepYear 决定一条比赛留不留：**只留当年及以后**。
+// KeepYear 决定一条比赛留不留：**只留当年及以后**。
 // 历史赛历对「找下一场比赛」毫无用处，却占了上游九成数据（实测 3043 行里
 // 2026 年只有 415 行），存下来既拖慢整表替换，也让地图和年份筛选全是陈年旧赛。
-func (c *Client) keepYear(date string) bool {
+func (c *Client) KeepYear(date string) bool {
 	y, err := strconv.Atoi(date[:4])
 	if err != nil {
 		return false
@@ -216,6 +216,19 @@ type page struct {
 // 上游 totalCount 实测 3000 出头，pageSize=500 时 7 页拉完。翻页以 pageCount 为准
 // （totalCount 除法会因边界差一页），并用 maxPages 兜底防死循环。
 func (c *Client) ListAll(ctx context.Context) ([]Race, error) {
+	return c.list(ctx, func(r Race) bool { return c.KeepYear(r.Date) })
+}
+
+// ListAllYears 拉全部年份，不做 KeepYear 过滤。级别映射表要用历史：
+// 认证级别逐年基本不变，而次年目录还没公布时，次年那场在赛历里根本不存在，
+// 只有往年记录里查得到它的级别（2026-12-03 实测：只拿当年比命中 11/27，
+// 把往年一起拿来比命中 18/27）。
+func (c *Client) ListAllYears(ctx context.Context) ([]Race, error) {
+	return c.list(ctx, func(Race) bool { return true })
+}
+
+// list 是翻页主体，keep 决定一条归一后的赛事留不留。
+func (c *Client) list(ctx context.Context, keep func(Race) bool) ([]Race, error) {
 	out := make([]Race, 0, 512)
 	// 上游会吐出完全相同的行（实测 3043 行里有 4 个 raceId 重复），而 race_id
 	// 在库里是唯一键 —— 不去重，整批写入会直接失败。
@@ -227,8 +240,8 @@ func (c *Client) ListAll(ctx context.Context) ([]Race, error) {
 		}
 		for _, raw := range p.Results {
 			r, ok := normalize(raw)
-			// 顺序有讲究：先 normalize（保证 Date 是 YYYY-MM-DD，keepYear 才能安全切片）
-			if !ok || seen[r.ID] || !c.keepYear(r.Date) {
+			// 顺序有讲究：先 normalize（保证 Date 是 YYYY-MM-DD，KeepYear 才能安全切片）
+			if !ok || seen[r.ID] || !keep(r) {
 				continue
 			}
 			seen[r.ID] = true

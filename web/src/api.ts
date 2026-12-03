@@ -896,4 +896,13 @@ export const races = {
       note?: string
       lastSyncAt: number
     }>('/api/races/refresh', { method: 'POST' }),
+  /** 重拉田协全量（含往年）重建「赛事名 → 认证级别」映射，并补到空级别的补位场次上。 */
+  grades: () =>
+    authedFetch<{
+      mapped: number
+      applied: number
+      fromYear: number
+      toYear: number
+      lastSyncAt: number
+    }>('/api/races/grades', { method: 'POST' }),
 }

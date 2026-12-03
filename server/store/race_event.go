@@ -184,7 +184,7 @@ func ReplaceRaceEventsFromSource(db *gorm.DB, source string, rows []RaceEventMod
 
 // CountRaceEventsBeforeYear 数出「早于某年」的残留行数。
 //
-// 存在的理由：core/races 的 keepYear 只过滤**新拉**的数据，而调度器只在表为空时补拉，
+// 存在的理由：core/races 的 KeepYear 只过滤**新拉**的数据，而调度器只在表为空时补拉，
 // 所以任何在过滤生效前同步过的实例，旧年份会一直挂到下一次整表替换（最长 7 天）。
 // 启动时拿它判断要不要自愈，比等定时 tick 诚实。
 func CountRaceEventsBeforeYear(db *gorm.DB, year int) (int64, error) {
@@ -195,8 +195,8 @@ func CountRaceEventsBeforeYear(db *gorm.DB, year int) (int64, error) {
 
 // DeleteRaceEventsBeforeYear 删掉早于某年的赛历行，返回删除条数。
 //
-// 这是 keepYear 的**数据侧对应物**：过滤只管进、不管清旧，这里补上清旧。
-// 删的正好是 keepYear 下一次也不会留下的行，所以重复执行是幂等的，
+// 这是 KeepYear 的**数据侧对应物**：过滤只管进、不管清旧，这里补上清旧。
+// 删的正好是 KeepYear 下一次也不会留下的行，所以重复执行是幂等的，
 // 就算紧接着的整表替换把它们再带回来也无所谓。
 func DeleteRaceEventsBeforeYear(db *gorm.DB, year int) (int64, error) {
 	res := db.Where("year < ?", year).Delete(&RaceEventModel{})
