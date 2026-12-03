@@ -15,9 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/fghosth/openrunner/core/races"
 	"github.com/fghosth/openrunner/core/zuicool"
 	"github.com/fghosth/openrunner/server/store"
 	"gorm.io/gorm"
@@ -95,15 +98,31 @@ func refreshRaceRegistrations(ctx context.Context, db *gorm.DB) (int, bool, erro
 		}
 	}
 	matched := zuicool.MatchList(entries, targets, matchMinRatio)
+	// 空窗补位（票 06）：田协那一版赛历里**完全没有**的那一年，把最酷该年的公路赛
+	// 直接收成赛历行，并当成「自己配自己」塞进同一批详情页抓取 ——
+	// 窗口和价格本来就是同一次 Detail 拿到的，分两趟抓等于多打一遍上游。
+	gap := gapCalendarRows(entries, all, today)
+	for id, row := range gap {
+		if _, ok := matched[id]; ok {
+			delete(gap, id) // 已经配到田协宿主的，不再补一份重复的
+			continue
+		}
+		matched[id] = row.RaceID
+	}
 	if len(matched) == 0 {
 		// 一张都没配上：清掉旧数据，否则会一直显示上周的截止日期
 		if _, err := store.ReplaceRaceRegistrations(db, nil); err != nil {
+			return 0, false, err
+		}
+		// 补位行一起清：空窗结束了（或最酷这轮什么都没配到）不能留着去年的补位
+		if _, err := store.ReplaceRaceEventsFromSource(db, store.RaceSourceZuicool, nil); err != nil {
 			return 0, false, err
 		}
 		return 0, false, nil
 	}
 
 	rows := make([]store.RaceRegistrationModel, 0, len(matched))
+	gapRows := make([]store.RaceEventModel, 0, len(gap))
 	partial := false
 	n := 0
 	for _, c := range entries {
@@ -164,10 +183,23 @@ func refreshRaceRegistrations(ctx context.Context, db *gorm.DB) (int, bool, erro
 				}
 			}
 		}
+		// 补位卡片**真的被抓过**才落成赛历行：超预算 break 掉的那些留在 gap 里
+		// 但没进 gapRows，下一轮会重来，不会出现「赛历里有这场、报名数据却没有」。
+		if cr, ok := gap[c.ID]; ok {
+			gapRows = append(gapRows, cr)
+		}
 		rows = append(rows, reg)
 	}
 	if _, err := store.ReplaceRaceRegistrations(db, rows); err != nil {
 		return 0, false, err
+	}
+	// 补位行按来源分区替换：**每次都调**，哪怕这轮一场都没补。
+	// 田协公布次年目录之后 gap 会变空，靠这次调用把上一轮的补位撤掉。
+	if _, err := store.ReplaceRaceEventsFromSource(db, store.RaceSourceZuicool, gapRows); err != nil {
+		return len(rows), partial, err
+	}
+	if len(gapRows) > 0 {
+		setGapFillNote(db, gapRows)
 	}
 	return len(rows), partial, nil
 }
@@ -180,6 +212,78 @@ func refreshRaceRegistrationsLogged(db *gorm.DB, why string) {
 		return
 	}
 	log.Printf("报名数据%s完成：配上 %d 场", why, n)
+}
+
+// gapCalendarRows 挑出「田协这一版赛历里完全没有的那一年」的最酷卡片，收成赛历行。
+//
+// 判据按**整年**而不是按场次：田协公布目录是一次性的，一年要么有要么没有。
+// 按场次判会让同一年的赛历在两次刷新之间反复变脸 —— 今天补 18 场，
+// 田协先挂出 3 场就只剩 15 场补位，下周又变回来。
+//
+// source 为空的存量行按田协理解（加这一列之前库里只有田协）。
+func gapCalendarRows(entries []zuicool.ListEntry, calendar []store.RaceEventModel, today string) map[string]store.RaceEventModel {
+	have := make(map[int]bool, 2)
+	for _, e := range calendar {
+		if e.Source == store.RaceSourceZuicool {
+			continue
+		}
+		if y := yearOfDate(e.Date); y > 0 {
+			have[y] = true
+		}
+	}
+	out := make(map[string]store.RaceEventModel, 16)
+	for _, c := range entries {
+		if c.Date < today || have[yearOfDate(c.Date)] {
+			continue
+		}
+		cr, ok := zuicool.ToCalendar(c)
+		if !ok {
+			continue
+		}
+		out[c.ID] = store.RaceEventModel{
+			RaceID:     cr.ID,
+			Name:       cr.Name,
+			Date:       cr.Date,
+			Year:       yearOfDate(cr.Date),
+			Province:   cr.Province,
+			City:       cr.City,
+			District:   cr.District,
+			Categories: races.JoinCategories(cr.Categories),
+			Source:     store.RaceSourceZuicool,
+		}
+	}
+	return out
+}
+
+func yearOfDate(date string) int {
+	if len(date) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(date[:4])
+	if err != nil {
+		return 0
+	}
+	return y
+}
+
+// setGapFillNote 把「补位中」写进同步状态，盖掉那条「已沿用上次数据」。
+// 补位是正常状态不是故障，所以走 note 不走 lastError（与票 05 同一套口径）。
+func setGapFillNote(db *gorm.DB, gapRows []store.RaceEventModel) {
+	seen := make(map[int]bool, 2)
+	years := make([]int, 0, 2)
+	for _, r := range gapRows {
+		if !seen[r.Year] {
+			seen[r.Year] = true
+			years = append(years, r.Year)
+		}
+	}
+	sort.Ints(years)
+	meta, err := store.GetRaceCalendarMeta(db)
+	if err != nil {
+		return
+	}
+	_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, meta.LastError,
+		calendarGapFillNote(years, len(gapRows)))
 }
 
 // attachRaceRegistrations 把报名信息挂到列表上（一次 IN 查询，不是 N+1）。

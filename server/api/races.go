@@ -91,6 +91,7 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 			RaceID: r.ID, Name: r.Name, Date: r.Date, Year: r.Year(), Grade: r.Grade,
 			Province: r.Province, City: r.City, District: r.District,
 			Categories: races.JoinCategories(r.Categories), Scale: r.Scale,
+			Source: store.RaceSourceRunchina,
 		})
 	}
 	// 空窗护栏：一条「当年及以后」都没拉到 = 上游还没跨年，不是今年没有比赛。
@@ -123,6 +124,20 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 // （等田协公布目录）并说清现在看到的是旧数据，而不是让人以为同步坏了。
 func calendarGapNote(year int) string {
 	return fmt.Sprintf("上游赛历暂无 %d 年及以后的场次（田协通常在 12 月中旬至次年 1 月公布次年目录），已沿用上次数据", year)
+}
+
+// calendarGapFillNote 是「空窗期已经用最酷补了 N 场」的说明（票 06）。
+//
+// 必须说清两件事：这些场次**不是田协确认的**（所以级别与规模是空的、
+// 日期还可能改），以及它们是从报名页来的。只写「补了 18 场」会让人以为
+// 赛历已经全了 —— 而最酷只代理一部分赛事。
+func calendarGapFillNote(years []int, n int) string {
+	ys := make([]string, 0, len(years))
+	for _, y := range years {
+		ys = append(ys, strconv.Itoa(y))
+	}
+	return fmt.Sprintf("%s 年赛历田协尚未公布，已按最酷报名页补 %d 场（未经田协确认，级别与规模未标注，日期以组委会公告为准）",
+		strings.Join(ys, "、"), n)
 }
 
 // StartRaceCalendarScheduler 启动赛历定期更新循环（由 main 调用一次，ctx 取消即停）。
