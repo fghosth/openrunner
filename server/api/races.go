@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/fghosth/openrunner/core/races"
+	"github.com/fghosth/openrunner/core/zuicool"
 	"github.com/fghosth/openrunner/server/store"
 	"gorm.io/gorm"
 )
@@ -75,7 +76,10 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), raceRefreshTimeout)
 	defer cancel()
 
-	list, err := newRacesClient().ListAll(ctx)
+	client := newRacesClient()
+	// 一次抓取拿**全部年份**：赛历只要当年及以后，但级别映射表要靠往年（票 07）。
+	// 分两次拉等于让上游白答一遍同样的十几页。
+	all, err := client.ListAllYears(ctx)
 	meta, _ := store.GetRaceCalendarMeta(db)
 	if err != nil {
 		msg := strings.TrimPrefix(err.Error(), "races: ")
@@ -85,8 +89,16 @@ func RefreshRaceCalendar(db *gorm.DB) (*RaceRefreshResult, error) {
 		_ = store.SaveRaceCalendarMeta(db, meta.LastSyncAt, meta.Total, msg, meta.Note)
 		return nil, err
 	}
-	rows := make([]store.RaceEventModel, 0, len(list))
-	for _, r := range list {
+	// 映射表建在护栏**之前**：空窗期赛历不更新，而补位行正是靠映射才有级别。
+	// 但它坏了**不该拖垮赛历** —— 级别是锦上添花，地图空了才是事故。
+	if _, err := rebuildRaceGradeMap(db, all); err != nil {
+		log.Printf("级别映射更新失败（赛历照常更新）: %v", err)
+	}
+	rows := make([]store.RaceEventModel, 0, len(all))
+	for _, r := range all {
+		if !client.KeepYear(r.Date) {
+			continue
+		}
 		rows = append(rows, store.RaceEventModel{
 			RaceID: r.ID, Name: r.Name, Date: r.Date, Year: r.Year(), Grade: r.Grade,
 			Province: r.Province, City: r.City, District: r.District,
@@ -149,9 +161,9 @@ func StartRaceCalendarScheduler(ctx context.Context, db *gorm.DB, interval time.
 		interval = defaultRaceRefreshInterval
 	}
 	go func() {
-		// 旧年份自愈：keepYear 只过滤新拉的数据，而下面只在**空表**时补拉，
+		// 旧年份自愈：KeepYear 只过滤新拉的数据，而下面只在**空表**时补拉，
 		// 所以升级前同步过的实例会把旧年份挂到下一次定时替换（最长 7 天）。
-		// 启动时直接清掉 —— 删的正是 keepYear 下次也不会留下的行，幂等且不用打上游。
+		// 启动时直接清掉 —— 删的正是 KeepYear 下次也不会留下的行，幂等且不用打上游。
 		year := time.Now().Year()
 		if n, err := store.CountRaceEventsBeforeYear(db, year); err == nil && n > 0 {
 			// 自愈也要过空窗护栏：跨年那几周库里全是去年的比赛，删完就空表，
@@ -286,6 +298,156 @@ func handleRacesRefresh(db *gorm.DB) http.HandlerFunc {
 			// 而实际上还有比赛这轮没轮到。
 			res.RegNote = fmt.Sprintf("上游响应慢，报名数据只更新了 %d 场，其余留到下次", n)
 			log.Printf("报名刷新超预算，部分完成: %d 场", n)
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// ---------------- 级别映射表（票 07）----------------
+
+// RaceGradeRefreshResult 是一次「更新级别映射」的回执。
+type RaceGradeRefreshResult struct {
+	// Mapped 是映射表条数（归一后的赛事名个数）。
+	Mapped int `json:"mapped"`
+	// Applied 是本次给多少行**空级别**的赛历补上了级别。
+	Applied int `json:"applied"`
+	// FromYear / ToYear 是映射覆盖的年份区间，让用户知道它是拿哪几年推的。
+	FromYear int   `json:"fromYear"`
+	ToYear   int   `json:"toYear"`
+	LastSync int64 `json:"lastSyncAt"`
+}
+
+// gradeRowsFromRaces 把赛历记录转成映射行。只留有级别的 ——
+// 空级别不是信息，存进去只会让索引变大而不会多命中一场。
+func gradeRowsFromRaces(list []races.Race) []store.RaceGradeMapModel {
+	// 同一个归一名在往年里会出现好几次（2018 与 2019 的「金温江半程马拉松」），
+	// 而映射表的 key 是唯一索引 —— 不去重整批写入直接失败（实测第一次跑真实
+	// 上游就炸在 race_grade_map.key 上）。留**最近一年**的级别，与索引口径一致。
+	byKey := make(map[string]int, len(list))
+	out := make([]store.RaceGradeMapModel, 0, len(list))
+	for _, r := range list {
+		if r.Grade == "" {
+			continue
+		}
+		key := zuicool.Normalize(r.Name)
+		if key == "" {
+			continue
+		}
+		row := store.RaceGradeMapModel{
+			Key: key, Grade: r.Grade, Name: r.Name, City: r.City, Year: r.Year(),
+		}
+		if i, ok := byKey[key]; ok {
+			if out[i].Year >= row.Year {
+				continue
+			}
+			out[i] = row
+			continue
+		}
+		byKey[key] = len(out)
+		out = append(out, row)
+	}
+	return out
+}
+
+// rebuildRaceGradeMap 整表替换映射表并返回可直接查的索引。
+func rebuildRaceGradeMap(db *gorm.DB, list []races.Race) (*zuicool.GradeIndex, error) {
+	rows := gradeRowsFromRaces(list)
+	if _, err := store.ReplaceRaceGradeMap(db, rows); err != nil {
+		return nil, err
+	}
+	return gradeIndex(rows), nil
+}
+
+func gradeIndex(rows []store.RaceGradeMapModel) *zuicool.GradeIndex {
+	in := make([]zuicool.GradeRow, 0, len(rows))
+	for _, r := range rows {
+		in = append(in, zuicool.GradeRow{Name: r.Name, Grade: r.Grade, City: r.City, Year: r.Year})
+	}
+	return zuicool.NewGradeIndex(in)
+}
+
+// loadGradeIndex 读库建索引。读不到就返回空索引 —— 级别是锦上添花，
+// 不该因为映射缺失就让报名刷新整轮失败。
+func loadGradeIndex(db *gorm.DB) *zuicool.GradeIndex {
+	rows, err := store.ListRaceGradeMap(db)
+	if err != nil {
+		log.Printf("级别映射读取失败（本轮按无映射处理）: %v", err)
+		return zuicool.NewGradeIndex(nil)
+	}
+	return gradeIndex(rows)
+}
+
+// applyGradeIndex 给**空级别**的补位行补上级别，返回补了几行。
+//
+// 只补 zuicool 来源的行：田协当年记录说这场没级别，那是现值，
+// 拿往年记录把它改成 A 是覆盖上游，不是兜底缺失。
+func applyGradeIndex(db *gorm.DB, idx *zuicool.GradeIndex) (int, error) {
+	list, err := store.ListRaceEvents(db, store.RaceFilter{Limit: 2000})
+	if err != nil {
+		return 0, err
+	}
+	grades := make(map[string]string, 16)
+	for _, e := range list {
+		if e.Grade != "" || e.Source != store.RaceSourceZuicool {
+			continue
+		}
+		if g, ok := idx.Lookup(e.Name, e.City); ok {
+			grades[e.RaceID] = g
+		}
+	}
+	return store.FillEmptyRaceGrades(db, grades)
+}
+
+// RefreshRaceGrades 重拉一次田协全量（含往年）重建级别映射，并把映射补到
+// 现有空级别的补位行上。手动按钮走这里；定时/手动更新赛历时也会顺带重建
+// （同一次抓取，不额外打上游）。
+func RefreshRaceGrades(db *gorm.DB) (*RaceGradeRefreshResult, error) {
+	if !raceRefreshMu.TryLock() {
+		return nil, ErrRefreshInProgress
+	}
+	defer raceRefreshMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), raceRefreshTimeout)
+	defer cancel()
+	all, err := newRacesClient().ListAllYears(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := rebuildRaceGradeMap(db, all)
+	if err != nil {
+		return nil, err
+	}
+	applied, err := applyGradeIndex(db, idx)
+	if err != nil {
+		return nil, err
+	}
+	res := &RaceGradeRefreshResult{Mapped: idx.Len(), Applied: applied, LastSync: time.Now().Unix()}
+	for _, r := range all {
+		y := r.Year()
+		if y == 0 {
+			continue
+		}
+		if res.FromYear == 0 || y < res.FromYear {
+			res.FromYear = y
+		}
+		if y > res.ToYear {
+			res.ToYear = y
+		}
+	}
+	return res, nil
+}
+
+// handleRacesGrades 手动更新级别映射。
+func handleRacesGrades(db *gorm.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res, err := RefreshRaceGrades(db)
+		if err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, ErrRefreshInProgress) {
+				status = http.StatusConflict
+			}
+			writeError(w, status, strings.TrimPrefix(err.Error(), "races: "))
+			return
 		}
 		writeJSON(w, http.StatusOK, res)
 	}

@@ -68,6 +68,11 @@ export default function RaceCalendar() {
   const [province, setProvince] = useState<string | null>(null)
   const [city, setCity] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [gradeBusy, setGradeBusy] = useState(false)
+  // 明细列表只在筛选变化时重取，所以「更新」类按钮要显式踢一脚：
+  // bump 一下这个计数，下面的 effect 才会重新拉列表（否则点了更新，
+  // 头部总数变了、下面的卡片还是旧的）。
+  const [reload, setReload] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('map')
@@ -133,7 +138,7 @@ export default function RaceCalendar() {
     return () => {
       cancelled = true
     }
-  }, [listKey, filters])
+  }, [listKey, filters, reload])
 
   // 必须 memo：下面 scoped 的 useMemo 依赖它，字面量 [] 每次渲染都是新引用，
   // exhaustive-deps 会直接报错（而且 scoped 会白算一遍）。
@@ -198,11 +203,27 @@ export default function RaceCalendar() {
             ? t('racesUpdatedRegFailed', { n: res.imported, err: res.regNote })
             : t('racesUpdated', { n: res.imported, reg: res.registrations })),
       )
+      setReload((n) => n + 1)
       await refreshSummary()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
+    }
+  }
+  // 级别映射单独可更新（票 07）：补位场次没有田协级别，靠往年 raceGrade 推。
+  async function updateGrades() {
+    setGradeBusy(true)
+    setError(null)
+    try {
+      const res = await racesApi.grades()
+      setNote(t('racesGradesUpdated', { mapped: res.mapped, applied: res.applied, from: res.fromYear, to: res.toYear }))
+      setReload((n) => n + 1)
+      await refreshSummary()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setGradeBusy(false)
     }
   }
 
@@ -324,6 +345,15 @@ export default function RaceCalendar() {
               </select>
             </div>
           </div>
+          {/* 级别映射（票 07）：补位场次没有田协级别，靠往年 raceGrade 推。
+              赛历更新时已经顺带重建，这个按钮是给「刚改了级别想立刻看到」的人。 */}
+          <button
+            onClick={() => void updateGrades()}
+            disabled={busy || gradeBusy}
+            className="w-full cursor-pointer rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:cursor-default disabled:opacity-50"
+          >
+            {gradeBusy ? t('racesGradesBusy') : t('racesUpdateGrades')}
+          </button>
         </aside>
 
         {/* 中：视图切换 + 当前视图 */}

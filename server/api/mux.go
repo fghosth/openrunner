@@ -69,6 +69,8 @@ func NewMux(db *gorm.DB, version string, spa http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/races/summary", requireAuth(db, handleRacesSummary(db)))
 	mux.HandleFunc("GET /api/races", requireAuth(db, handleRacesList(db)))
 	mux.HandleFunc("POST /api/races/refresh", requireAuth(db, handleRacesRefresh(db)))
+	// 级别映射：田协往年的 raceGrade → 空级别的补位场次，可单独手动更新
+	mux.HandleFunc("POST /api/races/grades", requireAuth(db, handleRacesGrades(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/export", requireAuth(db, handleExport(db)))
 	mux.HandleFunc("POST /api/athletes/{athleteId}/import", requireAuth(db, handleImportJSON(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/poster.svg", requireAuth(db, handleAnnualPoster(db)))

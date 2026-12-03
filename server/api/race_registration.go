@@ -101,7 +101,7 @@ func refreshRaceRegistrations(ctx context.Context, db *gorm.DB) (int, bool, erro
 	// 空窗补位（票 06）：田协那一版赛历里**完全没有**的那一年，把最酷该年的公路赛
 	// 直接收成赛历行，并当成「自己配自己」塞进同一批详情页抓取 ——
 	// 窗口和价格本来就是同一次 Detail 拿到的，分两趟抓等于多打一遍上游。
-	gap := gapCalendarRows(entries, all, today)
+	gap := gapCalendarRows(entries, all, today, loadGradeIndex(db))
 	for id, row := range gap {
 		if _, ok := matched[id]; ok {
 			delete(gap, id) // 已经配到田协宿主的，不再补一份重复的
@@ -221,7 +221,7 @@ func refreshRaceRegistrationsLogged(db *gorm.DB, why string) {
 // 田协先挂出 3 场就只剩 15 场补位，下周又变回来。
 //
 // source 为空的存量行按田协理解（加这一列之前库里只有田协）。
-func gapCalendarRows(entries []zuicool.ListEntry, calendar []store.RaceEventModel, today string) map[string]store.RaceEventModel {
+func gapCalendarRows(entries []zuicool.ListEntry, calendar []store.RaceEventModel, today string, idx *zuicool.GradeIndex) map[string]store.RaceEventModel {
 	have := make(map[int]bool, 2)
 	for _, e := range calendar {
 		if e.Source == store.RaceSourceZuicool {
@@ -250,9 +250,21 @@ func gapCalendarRows(entries []zuicool.ListEntry, calendar []store.RaceEventMode
 			District:   cr.District,
 			Categories: races.JoinCategories(cr.Categories),
 			Source:     store.RaceSourceZuicool,
+			// 级别来自田协**往年**记录的映射（票 07）：最酷不发布认证级别，
+			// 而 A/B/C 逐年基本不变。查不到就留空，前端显示「未标注」。
+			Grade: gradeOf(idx, cr),
 		}
 	}
 	return out
+}
+
+// gradeOf 查一条补位赛事的田协级别。查不到返回空串（前端显示「未标注」），
+// 绝不猜一个 A 上去 —— 级别徽章看起来和田协确认过的一模一样。
+func gradeOf(idx *zuicool.GradeIndex, cr zuicool.CalendarRace) string {
+	if g, ok := idx.Lookup(cr.Name, cr.City); ok {
+		return g
+	}
+	return ""
 }
 
 func yearOfDate(date string) int {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fghosth/openrunner/core/races"
 	"github.com/fghosth/openrunner/server/store"
 	"gorm.io/gorm"
 )
@@ -490,5 +492,135 @@ func TestRaceCalendarGapFillSkipsMatchedEntries(t *testing.T) {
 	}
 	if m, _ := store.GetRaceCalendarMeta(db.Gorm()); m.Note != "" {
 		t.Errorf("没有空窗就不该有补位说明，实际 %q", m.Note)
+	}
+}
+
+// ---------------- 级别映射（票 07）----------------
+
+// fakeRacesUpstreamWithHistory 回放「当年 + 往年」的田协赛历。
+// 往年的 raceGrade 就是级别映射的来源，而往年那些行**不该**进赛历（KeepYear 滤掉）。
+func fakeRacesUpstreamWithHistory(t *testing.T) {
+	t.Helper()
+	lastYear := time.Now().Year() - 1
+	row := func(id, name, date, addr, grade string) string {
+		return fmt.Sprintf(`{"raceId":%s,"raceName":%q,"raceGrade":%q,"raceTime":%q,`+
+			`"raceAddress":%q,"raceItem":"[\"全程\"]","raceScale":null}`, id, name, grade, date, addr)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"success":true,"data":{"pageNo":1,"pageCount":1,"results":[%s,%s,%s,%s]}}`,
+			row("1", "广州马拉松", raceDate("12-01"), "广东省/广州市/天河区", "A"),
+			row("2", "当年没级别的赛", raceDate("11-01"), "江苏省/南京市/", ""),
+			row("3", fmt.Sprintf("%d测试山城马拉松", lastYear), fmt.Sprintf("%d-03-01", lastYear), "重庆市/重庆市/南岸区", "A"),
+			row("4", fmt.Sprintf("%d某场往年赛", lastYear), fmt.Sprintf("%d-04-01", lastYear), "江苏省/南京市/", "B"))
+	}))
+	t.Cleanup(srv.Close)
+	old := racesBaseURL
+	racesBaseURL = srv.URL
+	t.Cleanup(func() { racesBaseURL = old })
+}
+
+// 补位行在**创建时**就该带上级别：田协往年记录里查得到同名同市的比赛。
+func TestRaceCalendarGradeMapFillsGapRows(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	fakeRacesUpstreamWithHistory(t)
+	fakeZuicoolNextYear(t) // 明年「2027测试山城马拉松」，重庆市
+
+	if w := do(h, http.MethodPost, "/api/races/refresh", token, ""); w.Code != http.StatusOK {
+		t.Fatalf("刷新失败: %d %s", w.Code, w.Body.String())
+	}
+	rows := listRaceRows(t, db)
+	gap, ok := rows["zc:70001"]
+	if !ok {
+		t.Fatalf("补位行没生成: %+v", rows)
+	}
+	if gap.Grade != "A" {
+		t.Errorf("补位行该从往年映射拿到级别，实际 %q", gap.Grade)
+	}
+	// 田协当年说这场没级别 —— 那是现值，不能拿往年记录覆盖
+	if r := rows["2"]; r.Grade != "" {
+		t.Errorf("田协自己的空级别不该被往年映射改掉，实际 %q", r.Grade)
+	}
+	// 往年行只进映射表，不进赛历
+	if _, bad := rows["3"]; bad {
+		t.Error("往年的比赛不该进赛历（KeepYear 没生效）")
+	}
+	m, err := store.ListRaceGradeMap(db.Gorm())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m) == 0 {
+		t.Error("级别映射表没落库，手动更新与下轮补位都没得用")
+	}
+}
+
+// 手动按钮：重拉映射并把级别补到**已经存在**的空级别补位行上。
+func TestRefreshRaceGradesFillsExistingGapRows(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	// 模拟「映射表还没建起来时就补进来的那场」
+	seedRaces(t, db.Gorm(), store.RaceEventModel{
+		RaceID: "zc:70001", Name: "2027测试山城马拉松", Date: nextYearDate("01-10"),
+		Province: "重庆市", City: "重庆市", District: "南岸区", Categories: "full",
+		Source: store.RaceSourceZuicool,
+	})
+	fakeRacesUpstreamWithHistory(t)
+
+	w := do(h, http.MethodPost, "/api/races/grades", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("手动更新级别映射失败: %d %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Mapped   int `json:"mapped"`
+		Applied  int `json:"applied"`
+		FromYear int `json:"fromYear"`
+		ToYear   int `json:"toYear"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Mapped == 0 || res.Applied != 1 {
+		t.Errorf("回执不对: %+v", res)
+	}
+	if res.FromYear == 0 || res.ToYear < res.FromYear {
+		t.Errorf("年份区间没给: %+v", res)
+	}
+	if got := listRaceRows(t, db)["zc:70001"]; got.Grade != "A" {
+		t.Errorf("补位行该被补上级别，实际 %q", got.Grade)
+	}
+	// 再点一次不该重复计数（已经有级别的行不再动）
+	w2 := do(h, http.MethodPost, "/api/races/grades", token, "")
+	var res2 struct {
+		Applied int `json:"applied"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &res2)
+	if res2.Applied != 0 {
+		t.Errorf("第二次没有空级别可补，applied 应为 0，实际 %d", res2.Applied)
+	}
+}
+
+// 同一个归一名在往年里年年都出现（2018 与 2019 的「金温江半程马拉松」），
+// 而映射表的 key 是唯一索引 —— 不去重整批写入直接炸。
+// 这条是第一次跑真实上游炸出来的，不是想到的。
+func TestGradeRowsFromRacesDedupsByLatestYear(t *testing.T) {
+	list := []races.Race{
+		{Name: "2018金温江半程马拉松", Grade: "B", City: "成都市", Date: "2018-03-01"},
+		{Name: "2019金温江半程马拉松", Grade: "A", City: "成都市", Date: "2019-03-01"},
+		{Name: "2026没级别的赛", Grade: "", City: "甲市", Date: "2026-03-01"},
+		{Name: "2026另一场有级别的赛", Grade: "A", City: "甲市", Date: "2026-04-01"},
+	}
+	rows := gradeRowsFromRaces(list)
+	if len(rows) != 2 {
+		t.Fatalf("应按归一名去重成 2 条，实际 %d: %+v", len(rows), rows)
+	}
+	for _, r := range rows {
+		if r.Name == "2018金温江半程马拉松" {
+			t.Errorf("该留最近一年的级别，实际留了 %+v", r)
+		}
+	}
+	// 落库也不能炸（唯一索引就在这一步生效）
+	_, db := newTestServer(t)
+	if n, err := store.ReplaceRaceGradeMap(db.Gorm(), rows); err != nil || n != 2 {
+		t.Errorf("映射落库 n=%d err=%v", n, err)
 	}
 }
