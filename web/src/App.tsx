@@ -21,6 +21,7 @@ import CredentialForm from './CredentialForm'
 import Home from './pages/Home'
 import Trends from './pages/Trends'
 import SummaryPage from './pages/SummaryPage'
+import BestEffortsPage from './pages/AnalysisBlocks'
 import AiAnalysis from './pages/AiAnalysis'
 import Settings from './pages/Settings'
 import TracksWall from './pages/TracksWall'
@@ -98,6 +99,7 @@ function AppShell() {
     { to: '/map', label: t('navTracksWall'), icon: 'M4 19c4 0 5-14 9-14s4 14 7 6' },
     { to: '/races', label: t('navRaces'), icon: 'M6 3h12l-2 6H8L6 3zM8 9v3a4 4 0 008 0V9M12 16v5M8 21h8' },
     { to: '/stats', label: t('navSummary'), icon: 'M4 20V9M10 20V4M16 20v-7M22 20H2' },
+    { to: '/best-efforts', label: t('pbTitle'), icon: 'M12 3l2.5 5.5L20 9l-4 4 1 6-5-2.7L7 19l1-6-4-4 5.5-.5L12 3z' },
     { to: '/ai-analysis', label: t('navAiAnalysis'), icon: 'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z' },
   ]
   const [phase, setPhase] = useState<Phase>('loading')
@@ -340,6 +342,7 @@ function AppShell() {
         <Route path="/map" element={<TracksWall />} />
         <Route path="/races" element={<RaceCalendar />} />
         <Route path="/stats" element={<SummaryPage />} />
+        <Route path="/best-efforts" element={<BestEffortsPage />} />
         <Route path="/ai-analysis" element={<AiAnalysis />} />
         <Route
           path="/settings"

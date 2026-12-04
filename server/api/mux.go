@@ -86,6 +86,10 @@ func NewMux(db *gorm.DB, version string, spa http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/athletes/{athleteId}/fit-cs", requireAuth(db, handleFitCS(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/dbal", requireAuth(db, handleActivityDBal(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/wbal", requireAuth(db, handleActivityWBal(db)))
+	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/gap", requireAuth(db, handleActivityGap(db)))
+	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/efforts", requireAuth(db, handleActivityEfforts(db)))
+	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/splits", requireAuth(db, handleActivitySplits(db)))
+	mux.HandleFunc("GET /api/athletes/{athleteId}/best-efforts", requireAuth(db, handleBestEfforts(db)))
 
 	if spa != nil {
 		mux.Handle("/", spa)

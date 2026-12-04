@@ -423,5 +423,79 @@ class TestZoneLookup(unittest.TestCase):
         self.assertIsNone(ref.zone_for("2027-01-01", zones))
 
 
+class TestGap(unittest.TestCase):
+    """GAP：Minetti 2002 成本曲线与坡度折算的解析真值。
+
+    锚点全部来自论文/公开可核实的数值，不参照 Go 的实现：
+      * 平路成本 = 多项式常数项 3.6（论文明写）
+      * 10% 上坡成本 5.968214 J/kg/m（论文曲线的可复算点，第三方计算器同值）
+      * U 形：约 −20% 最省，−45% 比平路还贵（论文实测 1.73 / 3.92）
+    """
+
+    def test_flat_cost_is_constant_term(self):
+        self.assertAlmostEqual(ref.minetti_cost_per_meter(0.0), 3.6, places=12)
+        self.assertAlmostEqual(ref.grade_cost_factor(0.0), 1.0, places=12)
+
+    def test_uphill_cost_worked_value(self):
+        # Cr(0.10) = 155.4e-5 − 30.4e-4 − 43.3e-3 + 46.3e-2 + 1.95 + 3.6
+        self.assertAlmostEqual(ref.minetti_cost_per_meter(0.10), 5.968214, places=9)
+        self.assertAlmostEqual(ref.grade_cost_factor(0.10), 5.968214 / 3.6, places=12)
+
+    def test_curve_is_u_shaped_on_descents(self):
+        flat = ref.minetti_cost_per_meter(0.0)
+        near_min = ref.minetti_cost_per_meter(-0.20)
+        steep = ref.minetti_cost_per_meter(-0.45)
+        self.assertLess(near_min, flat)      # 缓下坡比平路省
+        self.assertGreater(steep, flat)      # 陡下坡离心制动，比平路还贵
+        # −20% 附近是谷底：比两侧都低
+        for g in (-0.45, -0.40, -0.35, -0.30, -0.10, 0.0):
+            self.assertLess(near_min, ref.minetti_cost_per_meter(g))
+
+    def test_monotone_uphill_and_clamped(self):
+        prev = ref.minetti_cost_per_meter(0.0)
+        g = 0.01
+        while g <= 0.45:
+            cur = ref.minetti_cost_per_meter(g)
+            self.assertGreater(cur, prev)
+            prev = cur
+            g += 0.01
+        # 拟合区间外钳位，不外推
+        self.assertEqual(ref.minetti_cost_per_meter(0.9), ref.minetti_cost_per_meter(0.45))
+        self.assertEqual(ref.minetti_cost_per_meter(-0.9), ref.minetti_cost_per_meter(-0.45))
+
+    def test_flat_course_adjusted_equals_actual(self):
+        dist = [float(i * 50) for i in range(21)]
+        alt = [100.0] * 21
+        actual, adjusted = ref.grade_adjusted_distance_m(dist, alt)
+        self.assertAlmostEqual(actual, 1000.0, places=9)
+        self.assertAlmostEqual(adjusted, actual, places=9)
+
+    def test_constant_grade_is_exact_multiple(self):
+        grade = 0.10
+        dist = [float(i * 50) for i in range(21)]
+        alt = [grade * d for d in dist]
+        actual, adjusted = ref.grade_adjusted_distance_m(dist, alt)
+        self.assertAlmostEqual(adjusted, ref.grade_cost_factor(grade) * actual, places=9)
+
+    def test_symmetric_hills_cost_more_than_flat(self):
+        # 上坡 100m + 下坡 100m，回到原海拔：净成本必须 > 平路
+        dist, alt = [], []
+        d = 0.0
+        for _ in range(2):
+            for _ in range(40):
+                dist.append(d); alt.append(0.0); d += 5.0
+        up = [0.10 * (i * 5.0) for i in range(40)]
+        down = [up[-1] - 0.10 * (i * 5.0) for i in range(40)]
+        alt = up + down
+        actual, adjusted = ref.grade_adjusted_distance_m(dist, alt)
+        self.assertGreater(adjusted, actual)
+
+    def test_missing_altitude_is_not_flat_ground(self):
+        # 海拔全 0 = 没数据，必须退化成「修正距离 == 实际距离」而不是当成海平面
+        dist = [float(i * 50) for i in range(11)]
+        actual, adjusted = ref.grade_adjusted_distance_m(dist, [0.0] * 11)
+        self.assertAlmostEqual(adjusted, actual, places=12)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

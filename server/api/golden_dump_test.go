@@ -397,3 +397,74 @@ func TestGoldenDumpRtssMatchesProductionMetrics(t *testing.T) {
 		t.Fatalf("尖峰没被平滑：裸 NS=%.3f 平滑 NS=%.3f", bare, ns)
 	}
 }
+
+// TestGoldenDumpGap dump 每场跑步的坡度修正距离（票 01）。
+//
+// **必须调用生产函数** core.GradeAdjustedRun —— 对照的意义在于两边各自实现、
+// 中间用真实数据比数值；dump 里重拼一遍公式就变成自说自话。
+func TestGoldenDumpGap(t *testing.T) {
+	dbPath := os.Getenv("OPENRUNNER_GOLDEN_DB")
+	if dbPath == "" {
+		t.Skip("未设置 OPENRUNNER_GOLDEN_DB，跳过金标准对照")
+	}
+	out := os.Getenv("OPENRUNNER_GOLDEN_GAP_OUT")
+	if out == "" {
+		out = "/tmp/go_gap.json"
+	}
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	athleteID := 1
+	if v := os.Getenv("OPENRUNNER_GOLDEN_ATHLETE"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			athleteID = n
+		}
+	}
+	var rows []struct {
+		ActivityID   uint
+		TimerSecs    int
+		DurationSecs int
+		Data         []byte
+	}
+	if err := db.Gorm().Table("activity_streams s").
+		Select("s.activity_id, a.timer_secs, a.duration_secs, s.data").
+		Joins("JOIN activities a ON a.id = s.activity_id").
+		Where("a.athlete_id = ? AND a.sport = 'run'", athleteID).
+		Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	type gapRow struct {
+		ID           uint    `json:"id"`
+		DurSecs      float64 `json:"durSecs"`
+		ActualM      float64 `json:"actualM"`
+		AdjustedM    float64 `json:"adjustedM"`
+		GapSecsPerKm float64 `json:"gapSecsPerKm"`
+		Flat         bool    `json:"flat"`
+	}
+	items := make([]gapRow, 0, len(rows))
+	for _, r := range rows {
+		st, err := core.UnmarshalStream(r.Data)
+		if err != nil || len(st.DistanceM) == 0 {
+			continue
+		}
+		dur := float64(r.TimerSecs)
+		if dur <= 0 {
+			dur = float64(r.DurationSecs)
+		}
+		res := core.GradeAdjustedRun(st.DistanceM, st.AltitudeM, dur, 0) // 生产口径
+		items = append(items, gapRow{ID: r.ActivityID, DurSecs: dur,
+			ActualM: res.ActualDistanceM, AdjustedM: res.AdjustedDistanceM,
+			GapSecsPerKm: res.GapSecsPerKm(dur), Flat: res.Flat})
+	}
+	b, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("GAP dump：%d 条 → %s", len(items), out)
+}

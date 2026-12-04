@@ -9,6 +9,7 @@ import { useLocale } from '../i18n'
 import { fmtDateTime } from '../format'
 import type { TKey } from '../i18n'
 import CoachActivityAnalysisBlock from './CoachActivityAnalysis'
+import { EffortsBlock, GapBlock, SplitsBlock } from './AnalysisBlocks'
 import { GT, InfoTip } from '../glossary-term'
 import { joinRefs, useNarrowWidth } from '../useNarrow'
 
@@ -371,6 +372,13 @@ export default function ActivityDetail() {
             <GT text={t('detailWbalHint')} />
           </p>
         </section>
+      )}
+      {activity.hasStream && (
+        <>
+          <GapBlock activityId={Number(id)} />
+          <EffortsBlock activityId={Number(id)} />
+          <SplitsBlock activityId={Number(id)} />
+        </>
       )}
       {activity.metrics?.isEstimated && (
         <p className="mt-2 text-xs text-accent">{t('detailEstimated')}</p>
