@@ -32,7 +32,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import goldenlib as ref  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE = os.path.join(os.path.dirname(ROOT), "openrunner-core")
+# core 是仓库内的独立模块。这里曾经指向**兄弟目录** openrunner-core（拆库前的布局），
+# 照旧路径找会在本机直接 FileNotFoundError —— 对照台一个对照都跑不出来还以为是数据问题。
+CORE = os.path.join(ROOT, "core")
+if not os.path.isdir(CORE):
+    CORE = os.path.join(os.path.dirname(ROOT), "openrunner-core")
 TOL_REL = 1e-9                 # 浮点噪声容忍；真差异都远大于这个
 
 
@@ -471,6 +475,39 @@ def synth_section(core_dir: str) -> bool:
 
 # ---------------------------------------------------------------- main
 
+
+def gap_section(db_path: str, go_gap_path: str, athlete: int) -> bool:
+    """[6] GAP：Python 从同一库的流独立折算，与 Go 生产函数逐值比（票 01）。"""
+    if not os.path.exists(go_gap_path):
+        print(f"\n[6] 跳过 GAP 对照：找不到 {go_gap_path}")
+        return True
+    go = json.load(open(go_gap_path))["items"]
+    streams = streams_of(db_path)
+    mine, missing = [], []
+    for row in go:
+        entry = streams.get(row["id"])
+        if not entry:
+            missing.append(row["id"])
+            continue
+        dist = json.loads(entry[0]).get("distance") or []
+        alt = json.loads(entry[0]).get("alt") or []
+        actual, adjusted = ref.grade_adjusted_distance_m(dist, alt)
+        mine.append((adjusted, row["adjustedM"], actual, row["actualM"]))
+    if not mine:
+        print("\n[6] GAP：库里没有可对照的跑步流")
+        return True
+    worst = max(abs(a - b) / max(1.0, abs(a)) for a, b, _, _ in mine)
+    flat_bad = [(a, b) for _, _, a, b in mine if abs(a - b) > 1e-6]
+    mark = "✓" if worst <= 1e-9 and not flat_bad else "✗"
+    print(f"\n[6] GAP（Minetti 2002 成本折算，{len(mine)} 条真实跑步流）")
+    print(f"  {mark} 修正距离          n={len(mine):<5} 最大相对误差={worst:.3e}")
+    if flat_bad:
+        print(f"      实际距离都对不上（应同源）：{len(flat_bad)} 条，例 {flat_bad[0]}")
+    if missing:
+        print(f"      Go 有 {len(missing)} 条 Python 侧取不到流")
+    return worst <= 1e-9 and not flat_bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", required=True)
@@ -479,6 +516,7 @@ def main() -> int:
                     help="TestGoldenDumpNP 写出的 JSON（不存在则跳过 NP 段）")
     ap.add_argument("--go-rtss", default="/tmp/go_rtss.json")
     ap.add_argument("--go-wbal", default="/tmp/go_wbal.json")
+    ap.add_argument("--go-gap", default="/tmp/go_gap.json")
     ap.add_argument("--athlete", type=int, default=1)
     args = ap.parse_args()
 
@@ -492,6 +530,7 @@ def main() -> int:
     ok &= np_section(args.db, args.go_np)
     ok &= rtss_section(args.db, args.go_rtss)
     ok &= wbal_section(args.db, args.go_wbal)
+    ok &= gap_section(args.db, args.go_gap, args.athlete)
     ok &= synth_section(CORE)
 
     print()

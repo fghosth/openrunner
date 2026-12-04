@@ -357,3 +357,63 @@ def zone_for(day: str, zones: list[dict]) -> dict | None:
     if not hit:
         return None
     return max(hit, key=lambda z: (z["valid_from"], z.get("id", 0)))
+
+
+# ---------------------------------------------------------------- GAP（坡度修正配速）
+
+# Minetti, Moia, Roi, Susta & Ferretti (2002), J Appl Physiol 93(3):1039-1046,
+# doi:10.1152/japplphysiol.01177.2001 —— 10 名跑者、跑台、坡度 −45%~+45%、
+# 间接测热法实测，五次多项式拟合跑步净代谢成本（J·kg⁻¹·m⁻¹）。
+# 与 core/gap.go 是**同一份公式的两份独立转写**（都照论文，不许互相抄）。
+MINETTI_C = (155.4, -30.4, -43.3, 46.3, 19.5, 3.6)
+MINETTI_MAX_GRADE = 0.45
+GAP_WINDOW_M = 50.0
+
+
+def minetti_cost_per_meter(grade: float) -> float:
+    """坡度 grade（小数，0.1 = 10%）上的跑步净代谢成本 J·kg⁻¹·m⁻¹。
+
+    论文拟合区间是 ±45%，超出**钳位**而不是外推（五次多项式在区间外会疯掉，
+    而 GPS 噪声偶尔算出离谱坡度）。
+    """
+    g = max(-MINETTI_MAX_GRADE, min(MINETTI_MAX_GRADE, grade))
+    cost = 0.0
+    for c in MINETTI_C:  # Horner
+        cost = cost * g + c
+    return cost
+
+
+def grade_cost_factor(grade: float) -> float:
+    """这个坡度比平路贵多少倍。分母用多项式自己的平路值 3.6（不是实测均值 3.40）。"""
+    flat = minetti_cost_per_meter(0.0)
+    return minetti_cost_per_meter(grade) / flat if flat > 0 else 1.0
+
+
+def grade_adjusted_distance_m(dist_m: list[float], alt_m: list[float],
+                              window_m: float = GAP_WINDOW_M) -> tuple[float, float]:
+    """把每段坡度按成本因子折算成平路等效距离，返回 (实际距离, 修正距离)。
+
+    分段口径与 core.GradeAdjustedRun 一致：按沿路长度 window_m 切段，段内坡度取
+    **两端点高差 / 段长**（不是逐秒差 —— GPS 海拔噪声在逐秒尺度上会淹没真实坡度）。
+    没前进的段不产生修正距离。海拔全缺（全 0）时修正距离 == 实际距离。
+    """
+    n = len(dist_m)
+    if n == 0 or len(alt_m) < n or not any(a != 0 for a in alt_m):
+        last = dist_m[-1] if n else 0.0
+        return last, last
+    seg_alt0, seg_dist0 = alt_m[0], dist_m[0]
+    adjusted = 0.0
+
+    def flush(end: int) -> None:
+        nonlocal adjusted, seg_alt0, seg_dist0
+        dx = dist_m[end] - seg_dist0
+        if dx > 0:
+            adjusted += grade_cost_factor((alt_m[end] - seg_alt0) / dx) * dx
+        seg_alt0, seg_dist0 = alt_m[end], dist_m[end]
+
+    for i in range(1, n):
+        if dist_m[i] - seg_dist0 >= window_m:
+            flush(i)
+    if dist_m[-1] > seg_dist0:
+        flush(n - 1)
+    return dist_m[-1], adjusted

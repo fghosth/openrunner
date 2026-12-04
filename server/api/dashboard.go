@@ -204,9 +204,15 @@ type pbTarget struct {
 	DistanceM float64 `json:"distanceM"`
 }
 
-// pbResult 是某个距离的最快成绩。
+// pbResult 是一条个人最佳。距离类填 Seconds，时长类填 DistanceM。
+//
+// 时长类的 Seconds 恒为 0 —— 现有两个消费方（/personal-best 与 ai-prompt）都按
+// `Seconds > 0` 过滤，所以加进来不会改变它们已有的输出。
 type pbResult struct {
 	pbTarget
+	Kind          string  `json:"kind"` // distance | duration
+	TargetSecs    float64 `json:"targetSecs,omitempty"`
+	BestDistanceM float64 `json:"bestDistanceM,omitempty"`
 	Seconds       float64 `json:"seconds"`
 	PaceSecsPerKm float64 `json:"paceSecsPerKm"`
 	ActivityID    uint    `json:"activityId"`
@@ -272,7 +278,13 @@ func computePersonalBests(db *gorm.DB, athleteID uint) ([]pbResult, error) {
 
 	best := make([]pbResult, len(pbTargets))
 	for i, t := range pbTargets {
-		best[i] = pbResult{pbTarget: t}
+		best[i] = pbResult{pbTarget: t, Kind: "distance"}
+	}
+	// 时长类最好成绩在**同一趟**流扫描里顺手算，不另开一遍 O(活动数) 的循环。
+	durBest := make([]pbResult, len(core.BestEffortDurations))
+	for i, s := range core.BestEffortDurations {
+		durBest[i] = pbResult{Kind: "duration", TargetSecs: float64(s),
+			pbTarget: pbTarget{Label: core.DurationLabel(s)}}
 	}
 
 	for i := range acts {
@@ -301,7 +313,18 @@ func computePersonalBests(db *gorm.DB, athleteID uint) ([]pbResult, error) {
 				best[j].ActivityStart = a.StartTime
 			}
 		}
+		for j, targetSecs := range core.BestEffortDurations {
+			for _, p := range core.BestEfforts(stream.SpeedKph, stream.RecIntervalSecs, []int{targetSecs}) {
+				if p.DistanceM <= durBest[j].BestDistanceM {
+					continue
+				}
+				durBest[j].BestDistanceM = p.DistanceM
+				durBest[j].PaceSecsPerKm = float64(targetSecs) / p.DistanceM * 1000
+				durBest[j].ActivityID = a.ID
+				durBest[j].ActivityStart = a.StartTime
+			}
+		}
 	}
 
-	return best, nil
+	return append(best, durBest...), nil
 }

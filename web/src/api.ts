@@ -906,3 +906,41 @@ export const races = {
       lastSyncAt: number
     }>('/api/races/grades', { method: 'POST' }),
 }
+
+// ---- 跑步分析（票 01~03）：GAP / 最好成绩 / 时长曲线 / 分段 ----
+export type GapSegmentT = {
+  fromM: number; toM: number; grade: number; factor: number
+  paceSecsPerKm: number; gapSecsPerKm: number
+}
+export type GapSeriesT = {
+  gapSecsPerKm: number; actualSecsPerKm: number
+  adjustedDistanceM: number; actualDistanceM: number
+  elevationGainM: number; flat: boolean; segments: GapSegmentT[]; model: string
+}
+export type BestEffortT = {
+  kind: 'distance' | 'duration'; label: string
+  targetM?: number; targetSecs?: number; secs?: number; distanceM?: number
+  paceSecsPerKm: number
+}
+export type CurvePointT = { secs: number; value: number }
+export type EffortsPayloadT = { efforts: BestEffortT[]; power: CurvePointT[]; speed: CurvePointT[] }
+export type SplitT = {
+  index: number; fromM: number; toM: number; secs: number; cumSecs: number
+  paceSecsPerKm: number; avgHr?: number; avgGrade?: number; elevationM?: number
+}
+export type SplitsPayloadT = { splits: SplitT[]; source: 'auto-km' | 'device' }
+export type PBRecordT = {
+  kind: 'distance' | 'duration'; label: string; labelKey?: string
+  distanceM?: number; targetSecs?: number; seconds: number; bestDistanceM?: number
+  paceSecsPerKm: number; activityId: number; activityStart: number; date: string
+}
+export type PBPayloadT = { records: PBRecordT[]; scanned: number }
+
+export const activityGap = (athleteId: number, activityId: number) =>
+  authedFetch<GapSeriesT>(`/api/athletes/${athleteId}/activities/${activityId}/gap`)
+export const activityEfforts = (athleteId: number, activityId: number) =>
+  authedFetch<EffortsPayloadT>(`/api/athletes/${athleteId}/activities/${activityId}/efforts`)
+export const activitySplits = (athleteId: number, activityId: number) =>
+  authedFetch<SplitsPayloadT>(`/api/athletes/${athleteId}/activities/${activityId}/splits`)
+export const bestEfforts = (athleteId: number) =>
+  authedFetch<PBPayloadT>(`/api/athletes/${athleteId}/best-efforts`)
