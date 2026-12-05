@@ -944,3 +944,17 @@ export const activitySplits = (athleteId: number, activityId: number) =>
   authedFetch<SplitsPayloadT>(`/api/athletes/${athleteId}/activities/${activityId}/splits`)
 export const bestEfforts = (athleteId: number) =>
   authedFetch<PBPayloadT>(`/api/athletes/${athleteId}/best-efforts`)
+
+export type MatchRowT = {
+  activityId: number; date: string; secs: number; paceSecsPerKm: number
+  deltaVsBestSecs: number; isThisOne: boolean
+}
+export type MatchesPayloadT =
+  | { matched: false; reason: 'no-gps' | 'no-match' }
+  | {
+      matched: true; count: number; rank: number
+      best: MatchRowT; matches: MatchRowT[]
+      route: { startLat: number; startLon: number; endLat: number; endLon: number; distanceM: number }
+    }
+export const activityMatches = (athleteId: number, activityId: number) =>
+  authedFetch<MatchesPayloadT>(`/api/athletes/${athleteId}/activities/${activityId}/matches`)

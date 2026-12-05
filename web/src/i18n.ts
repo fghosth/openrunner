@@ -713,6 +713,13 @@ const zh = {
     pbScanned: '已扫描最近 {n} 场跑步',
     pbColDate: '日期',
     pbEmpty: '还没有可计算最好成绩的跑步活动。',
+    matchesTitle: '同路线对比',
+    matchesCount: '这条路线你跑过 {n} 次，本场第 {rank} 名',
+    matchesBest: '最快 {pace}（{date}）',
+    matchesNoGps: '这场没有 GPS 轨迹，无法匹配路线。',
+    matchesNoMatch: '这条路线目前只有这一次记录。',
+    matchesColRank: '名次',
+    matchesColDelta: '与最快差',
 } as const
 
 export type TKey = keyof typeof zh
@@ -1396,6 +1403,13 @@ const en: Record<TKey, string> = {
     pbScanned: 'Scanned the last {n} runs',
     pbColDate: 'Date',
     pbEmpty: 'No running activities available to compute best efforts.',
+    matchesTitle: 'Matched activities',
+    matchesCount: 'You have run this route {n} times; this one ranks #{rank}',
+    matchesBest: 'Fastest {pace} ({date})',
+    matchesNoGps: 'This activity has no GPS track, so routes cannot be matched.',
+    matchesNoMatch: 'This is the only recorded run of this route so far.',
+    matchesColRank: '#',
+    matchesColDelta: 'vs best',
 }
 
 const dict: Record<Locale, Record<TKey, string>> = { zh, en }

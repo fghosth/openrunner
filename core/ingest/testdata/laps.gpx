@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>laps</name>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="31.2" lon="121.5"><ele>10</ele><time>2026-03-01T08:00:00Z</time><extensions><TrackPointExtension><hr>130</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2001" lon="121.5001"><ele>11</ele><time>2026-03-01T08:00:15Z</time><extensions><TrackPointExtension><hr>131</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2002" lon="121.5002"><ele>12</ele><time>2026-03-01T08:00:30Z</time><extensions><TrackPointExtension><hr>132</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2003" lon="121.5003"><ele>13</ele><time>2026-03-01T08:00:45Z</time><extensions><TrackPointExtension><hr>133</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2004" lon="121.5004"><ele>14</ele><time>2026-03-01T08:00:58Z</time><extensions><TrackPointExtension><hr>134</hr></TrackPointExtension></extensions></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="31.200499999999998" lon="121.5005"><ele>12</ele><time>2026-03-01T08:01:00Z</time><extensions><TrackPointExtension><hr>150</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.200599999999998" lon="121.5006"><ele>13</ele><time>2026-03-01T08:01:15Z</time><extensions><TrackPointExtension><hr>151</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.200699999999998" lon="121.5007"><ele>14</ele><time>2026-03-01T08:01:30Z</time><extensions><TrackPointExtension><hr>152</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2008" lon="121.5008"><ele>15</ele><time>2026-03-01T08:01:45Z</time><extensions><TrackPointExtension><hr>153</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2009" lon="121.5009"><ele>16</ele><time>2026-03-01T08:01:58Z</time><extensions><TrackPointExtension><hr>154</hr></TrackPointExtension></extensions></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="31.201" lon="121.501"><ele>14</ele><time>2026-03-01T08:02:00Z</time><extensions><TrackPointExtension><hr>170</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2011" lon="121.5011"><ele>15</ele><time>2026-03-01T08:02:15Z</time><extensions><TrackPointExtension><hr>171</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2012" lon="121.5012"><ele>16</ele><time>2026-03-01T08:02:30Z</time><extensions><TrackPointExtension><hr>172</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2013" lon="121.5013"><ele>17</ele><time>2026-03-01T08:02:45Z</time><extensions><TrackPointExtension><hr>173</hr></TrackPointExtension></extensions></trkpt>
+      <trkpt lat="31.2014" lon="121.5014"><ele>18</ele><time>2026-03-01T08:02:58Z</time><extensions><TrackPointExtension><hr>174</hr></TrackPointExtension></extensions></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

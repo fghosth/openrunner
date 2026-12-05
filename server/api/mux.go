@@ -90,6 +90,7 @@ func NewMux(db *gorm.DB, version string, spa http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/efforts", requireAuth(db, handleActivityEfforts(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/splits", requireAuth(db, handleActivitySplits(db)))
 	mux.HandleFunc("GET /api/athletes/{athleteId}/best-efforts", requireAuth(db, handleBestEfforts(db)))
+	mux.HandleFunc("GET /api/athletes/{athleteId}/activities/{activityId}/matches", requireAuth(db, handleActivityMatches(db)))
 
 	if spa != nil {
 		mux.Handle("/", spa)

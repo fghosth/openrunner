@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"time"
 
@@ -98,7 +97,58 @@ func ParseGPX(r io.Reader) (core.Activity, core.Stream, error) {
 	}
 	activity.Distance = streamPathLengthM(stream)
 	activity.ElevationGain = streamElevationGain(stream)
+	activity.Laps = lapsFromGPX(g.Tracks)
 	return activity, stream, nil
+}
+
+// lapsFromGPX 把每个 <trkseg> 当一段（GPX 的分段语义就是这个）。
+//
+// GPX 段上没有距离/时长字段，全部从点算：距离取相邻点球面距离累加，
+// 时长取首尾时间差。只有一个 trkseg 时 CleanLaps 会判成「没有分段」，
+// 因为那只是整条轨迹本身。
+func lapsFromGPX(tracks []gpxTrack) []core.Lap {
+	out := []core.Lap{}
+	for _, tr := range tracks {
+		for _, seg := range tr.Segments {
+			lap := core.Lap{}
+			var prev gpxPoint
+			var havePrev bool
+			var firstT, lastT time.Time
+			var hrSum, hrN float64
+			for _, p := range seg.Points {
+				if havePrev {
+					lap.DistanceM += haversineM(prev.Lat, prev.Lon, p.Lat, p.Lon)
+					if p.Ele > prev.Ele {
+						lap.ElevationM += p.Ele - prev.Ele
+					}
+				}
+				if t, err := parseXMLTime(p.Time); err == nil {
+					if firstT.IsZero() {
+						firstT = t
+					}
+					lastT = t
+				}
+				hr := p.HR
+				if hr == 0 {
+					hr = p.HRPlain
+				}
+				if hr > 0 {
+					hrSum += float64(hr)
+					hrN++
+				}
+				prev, havePrev = p, true
+			}
+			if !firstT.IsZero() && lastT.After(firstT) {
+				lap.Secs = lastT.Sub(firstT).Seconds()
+				lap.StartTime = firstT
+			}
+			if hrN > 0 {
+				lap.AvgHr = hrSum / hrN
+			}
+			out = append(out, lap)
+		}
+	}
+	return core.CleanLaps(out)
 }
 
 func mapGPXType(s string) core.Sport {
@@ -132,6 +182,15 @@ type tcxLap struct {
 	TotalTime float64    `xml:"TotalTimeSeconds"`
 	Distance  float64    `xml:"DistanceMeters"`
 	Tracks    []tcxTrack `xml:"Track"`
+}
+
+// lapPoints 摊平一个 Lap 里的所有轨迹点，用来算该段的平均心率。
+func (l tcxLap) lapPoints() []tcxTrackpoint {
+	var pts []tcxTrackpoint
+	for _, tr := range l.Tracks {
+		pts = append(pts, tr.Points...)
+	}
+	return pts
 }
 
 type tcxTrack struct {
@@ -168,12 +227,10 @@ func ParseTCX(r io.Reader) (core.Activity, core.Stream, error) {
 	act := f.Activities[0]
 	var samples []core.Sample
 	var totalTime float64
-	var totalDistance float64
+	var lapDistanceSum float64
 	for _, lap := range act.Laps {
 		totalTime += lap.TotalTime
-		if lap.Distance > 0 {
-			totalDistance = lap.Distance // 最后一圈的累计距离即总距离
-		}
+		lapDistanceSum += lap.Distance
 		for _, tr := range lap.Tracks {
 			for _, p := range tr.Points {
 				t, err := parseXMLTime(p.Time)
@@ -200,6 +257,14 @@ func ParseTCX(r io.Reader) (core.Activity, core.Stream, error) {
 	stream := core.NormalizeStream(1, samples)
 	// TCX 无速度字段 → 由累计距离差分推导
 	deriveSpeedFromDistance(&stream)
+	// TCX 的 <Lap><DistanceMeters> 是**该段**距离而不是累计值，总距离必须求和。
+	// 旧实现取「最后一个 Lap 的距离」，单圈文件看不出来，多圈会把总距离读成
+	// 最后一圈（三段各 200m 的文件被读成 200m 而不是 600m）。
+	// 有些导出压根不填 Lap 距离，那种才退回轨迹长度。
+	totalDistance := lapDistanceSum
+	if totalDistance <= 0 {
+		totalDistance = streamPathLengthM(stream)
+	}
 
 	start := samples[0].T
 	if id, err := parseXMLTime(act.ID); err == nil {
@@ -218,7 +283,40 @@ func ParseTCX(r io.Reader) (core.Activity, core.Stream, error) {
 		ElevationGain: streamElevationGain(stream),
 		HasStream:     true,
 	}
+	activity.Laps = lapsFromTCX(act.Laps)
 	return activity, stream, nil
+}
+
+// lapsFromTCX 把 TCX 的 <Lap> 归一成 core.Lap。
+//
+// TCX 的 Lap 自带 TotalTimeSeconds/DistanceMeters，但没有平均心率与爬升，
+// 这两项从该段自己的轨迹点算 —— 用整场平均填每段会造出一个假数。
+func lapsFromTCX(laps []tcxLap) []core.Lap {
+	out := make([]core.Lap, 0, len(laps))
+	for _, l := range laps {
+		lap := core.Lap{DistanceM: l.Distance, Secs: l.TotalTime}
+		if t, err := parseXMLTime(l.StartTime); err == nil {
+			lap.StartTime = t
+		}
+		var hrSum, hrN, gain, prev float64
+		var havePrev bool
+		for _, p := range l.lapPoints() {
+			if p.HeartRate > 0 {
+				hrSum += float64(p.HeartRate)
+				hrN++
+			}
+			if havePrev && p.AltitudeM > prev {
+				gain += p.AltitudeM - prev
+			}
+			prev, havePrev = p.AltitudeM, true
+		}
+		if hrN > 0 {
+			lap.AvgHr = hrSum / hrN
+		}
+		lap.ElevationM = gain
+		out = append(out, lap)
+	}
+	return core.CleanLaps(out)
 }
 
 func mapTCXSport(s string) core.Sport {
@@ -258,14 +356,27 @@ func parseXMLTime(s string) (time.Time, error) {
 
 // stripNamespacePrefixes 把 <ns:Tag> 变成 <Tag>、去掉 xmlns:* 声明属性。
 // encoding/xml 的 struct tag 无法表达"任意前缀"，标准化后按本地名匹配最稳。
+//
+// **属性值里的冒号不是命名空间前缀**：TCX 的 <Lap StartTime="2026-03-01T08:01:00Z">
+// 曾经被当成前缀砍成 "00Z"（整段时间属性报废）。所以引号内的内容一律原样透传。
 func stripNamespacePrefixes(raw []byte) []byte {
 	s := string(raw)
 	var b strings.Builder
 	b.Grow(len(s))
 	inTag := false
+	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case quote != 0:
+			// 属性值内部：原样写出，遇到闭合引号才回到标签上下文
+			b.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+		case inTag && (c == '"' || c == '\''):
+			quote = c
+			b.WriteByte(c)
 		case c == '<':
 			inTag = true
 			b.WriteByte(c)
@@ -345,13 +456,7 @@ func streamPathLengthM(s core.Stream) float64 {
 }
 
 func haversineM(lat1, lon1, lat2, lon2 float64) float64 {
-	const earthRadiusM = 6371000.0
-	rad := math.Pi / 180
-	dLat := (lat2 - lat1) * rad
-	dLon := (lon2 - lon1) * rad
-	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Cos(lat1*rad)*math.Cos(lat2*rad)*math.Sin(dLon/2)*math.Sin(dLon/2)
-	return earthRadiusM * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return core.HaversineM(lat1, lon1, lat2, lon2)
 }
 
 // streamElevationGain 累计爬升（只计正增量）。

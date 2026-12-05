@@ -8,6 +8,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/fghosth/openrunner/core"
@@ -95,8 +96,13 @@ func handleActivitySplits(db *gorm.DB) http.HandlerFunc {
 			writeStreamError(w, err)
 			return
 		}
-		// 票 04 的「设备分段」需要 FIT/TCX 导入时落 Lap，尚未做；现在一律按每公里
-		// 自动切，并在响应里如实标 source，UI 要显示成「自动每公里」而不是假装设备分段。
+		// 设备分段优先（票 04）：表里有行就说明设备真的分过段。
+		// 两者边界能差几百米，所以 source 必须如实返回，UI 不能拿自动分段冒充设备分段。
+		if laps, err := store.GetActivityLaps(db, uint(activityID)); err == nil && len(laps) >= 2 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"splits": core.LapsToSplits(laps), "source": "device"})
+			return
+		}
 		splits := core.KilometerSplits(st.DistanceM, st.AltitudeM, st.HeartRate, st.RecIntervalSecs)
 		writeJSON(w, http.StatusOK, map[string]any{"splits": splits, "source": "auto-km"})
 	}
@@ -170,5 +176,98 @@ func writeStreamError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "该活动无 Stream 数据")
 	default:
 		writeError(w, http.StatusInternalServerError, "查询失败")
+	}
+}
+
+// handleActivityMatches 是同路线历史对比（票 05，Matched Activities）。
+//
+// 判据在 core.SameRoute（起终点 550m + 总距离 2km，与轨迹墙同源），这里只负责
+// 取指纹、比成绩、给名次。**计划课不参与**：虚拟课没有真实 GPS，混进来会把
+// 「这条路线你跑过 N 次」的 N 虚报出来。
+func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		athleteID, activityID, ok := activityIDsFrom(w, r)
+		if !ok {
+			return
+		}
+		var target store.ActivityModel
+		if err := db.First(&target, "id = ? AND athlete_id = ?", uint(activityID), uint(athleteID)).Error; err != nil {
+			writeError(w, http.StatusNotFound, "活动不存在")
+			return
+		}
+		mine := fingerprint(target)
+		if !mine.Valid() {
+			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "no-gps"})
+			return
+		}
+		var rows []store.ActivityModel
+		if err := db.Where("athlete_id = ? AND is_planned = ?", uint(athleteID), false).
+			Order("start_time DESC").Find(&rows).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		type match struct {
+			ActivityID    uint    `json:"activityId"`
+			Date          string  `json:"date"`
+			Secs          float64 `json:"secs"`
+			PaceSecsPerKm float64 `json:"paceSecsPerKm"`
+			DeltaVsBest   float64 `json:"deltaVsBestSecs"`
+			IsThisOne     bool    `json:"isThisOne"`
+		}
+		items := []match{}
+		for _, a := range rows {
+			if !SameRouteFor(a, mine) {
+				continue
+			}
+			secs := activityDuration(&a)
+			if secs <= 0 {
+				continue
+			}
+			items = append(items, match{ActivityID: a.ID,
+				Date:          time.Unix(a.StartTime, 0).Local().Format("2006-01-02"),
+				Secs:          secs,
+				PaceSecsPerKm: secs / a.DistanceM * 1000,
+				IsThisOne:     a.ID == uint(activityID)})
+		}
+		// 只有本场自己不算「匹配上」：count==1 时给 matched=false，
+		// UI 就不会拿「这条路线你跑过 1 次」假装是个对比。
+		if len(items) < 2 {
+			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "no-match"})
+			return
+		}
+		// 名次按用时升序；同用时按日期新的在前，保证名次稳定
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Secs != items[j].Secs {
+				return items[i].Secs < items[j].Secs
+			}
+			return items[i].Date > items[j].Date
+		})
+		rank := 0
+		for i, m := range items {
+			if m.IsThisOne {
+				rank = i + 1
+				break
+			}
+		}
+		best := items[0]
+		for i := range items {
+			items[i].DeltaVsBest = items[i].Secs - best.Secs
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": true, "count": len(items), "rank": rank,
+			"best": best, "matches": items, "route": mine,
+		})
+	}
+}
+
+// SameRouteFor 把活动行折成路线指纹再比。
+func SameRouteFor(a store.ActivityModel, mine core.RouteFingerprint) bool {
+	return core.SameRoute(fingerprint(a), mine)
+}
+
+func fingerprint(a store.ActivityModel) core.RouteFingerprint {
+	return core.RouteFingerprint{
+		StartLat: a.StartLat, StartLon: a.StartLon, EndLat: a.EndLat, EndLon: a.EndLon,
+		DistanceM: a.DistanceM,
 	}
 }

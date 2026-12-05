@@ -48,6 +48,10 @@ func CreateActivityWithStream(db *gorm.DB, athleteID uint, act core.Activity, st
 		HasGps:         streamHasGps(stream),
 		Source:         source,
 	}
+	// 路线指纹与活动同时落库（票 05）：没有 GPS 就留 0，匹配时自然被跳过。
+	if m.HasGps {
+		m.StartLat, m.StartLon, m.EndLat, m.EndLon = core.RouteEndpointsFromStream(stream)
+	}
 	if contentHash != "" {
 		m.ContentHash = &contentHash
 	}
@@ -66,9 +70,13 @@ func CreateActivityWithStream(db *gorm.DB, athleteID uint, act core.Activity, st
 		}
 		if streamModel != nil {
 			streamModel.ActivityID = m.ID
-			return tx.Create(streamModel).Error
+			if err := tx.Create(streamModel).Error; err != nil {
+				return err
+			}
 		}
-		return nil
+		// 设备分段与活动同事务：半途失败会留下「有活动没分段」，
+		// 而重导入会被 content_hash 去重跳过，分段就永远补不回来了。
+		return SaveActivityLaps(tx, m.ID, act.Laps)
 	})
 	if err != nil {
 		return 0, err

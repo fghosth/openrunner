@@ -178,3 +178,22 @@ func TestParseGPXTCXRejects(t *testing.T) {
 		}
 	})
 }
+
+// 属性值里的冒号不是命名空间前缀。
+//
+// 曾经整段 TCX 的 <Lap StartTime="...T08:01:00Z"> 被砍成 "00Z"，
+// 时间属性整个报废（单圈文件没人用所以一直没暴露）。
+func TestStripNamespaceKeepsAttributeColons(t *testing.T) {
+	raw := []byte(`<root xmlns:ns="http://x/y" ns:id="a:b:c">` +
+		`<ns:Lap StartTime="2026-03-01T08:01:00Z" data-url='http://h/p?q=1:2'>v</ns:Lap></root>`)
+	got := string(stripNamespacePrefixes(raw))
+	for _, want := range []string{`StartTime="2026-03-01T08:01:00Z"`, `data-url='http://h/p?q=1:2'`, `<Lap `} {
+		if !strings.Contains(got, want) {
+			t.Errorf("归一化后应保留 %s，实际 %s", want, got)
+		}
+	}
+	// 前缀与 xmlns: 声明都要消失（xmlns:ns 会被削成无害的 ns 属性）
+	if strings.Contains(got, "ns:") || strings.Contains(got, "xmlns:") {
+		t.Errorf("前缀没清干净：%s", got)
+	}
+}

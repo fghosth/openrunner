@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 
@@ -66,13 +67,18 @@ func finishOpen(g *gorm.DB) (*DB, error) {
 		&ActivityStreamModel{}, &HrZoneModel{}, &ActivityMetricsModel{}, &PaceZoneModel{},
 		&SeasonModel{}, &CsZoneModel{}, &RaceResultModel{},
 		&PlatformConnectionModel{}, &SyncRunModel{},
-		&RaceEventModel{}, &RaceCalendarMetaModel{}, &RaceRegistrationModel{}, &RaceGradeMapModel{}); err != nil {
+		&RaceEventModel{}, &RaceCalendarMetaModel{}, &RaceRegistrationModel{}, &RaceGradeMapModel{},
+		&ActivityLapModel{}); err != nil {
 		return nil, fmt.Errorf("迁移失败: %w", err)
 	}
 	if err := ensureIndexes(g); err != nil {
 		return nil, fmt.Errorf("建索引失败: %w", err)
 	}
 	d := &DB{gorm: g}
+	// 历史活动的路线指纹回填（票 05）：列是后加的，不补的话老活动永远匹配不上。
+	if n, err := BackfillRouteEndpoints(g); err == nil && n > 0 {
+		log.Printf("路线指纹回填：%d 场活动", n)
+	}
 	if err := d.ensureJWTSecret(); err != nil {
 		return nil, err
 	}

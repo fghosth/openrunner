@@ -25,6 +25,7 @@ type Activity struct {
 	IsPlanned     bool
 	HasStream     bool
 	AvgHr         float64 // 仅 summary-only 活动手工提供的均值心率（估算用）；有 Stream 时为 0
+	Laps          []Lap   // 设备分段（FIT Lap / TCX Lap / GPX trkseg）；没有或不足 2 段为 nil
 }
 
 // Validate 检查 Activity 的领域不变量。

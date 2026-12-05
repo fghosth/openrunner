@@ -5,10 +5,12 @@ import { usePalette } from '../palette'
 import {
   activityEfforts,
   activityGap,
+  activityMatches,
   activitySplits,
   bestEfforts,
   type EffortsPayloadT,
   type GapSeriesT,
+  type MatchesPayloadT,
   type PBPayloadT,
   type SplitsPayloadT,
 } from '../api'
@@ -246,6 +248,62 @@ export function SplitsBlock({ activityId }: { activityId: number }) {
               </td>
               <td className="py-1 font-mono text-muted-foreground">{formatPace(s.secs, unit)}</td>
               <td className="py-1 font-mono text-muted-foreground">{s.elevationM ? `${s.elevationM.toFixed(0)} m` : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </AnalysisCard>
+  )
+}
+
+/** 同路线历史对比（票 05，Matched Activities）。 */
+export function MatchesBlock({ activityId }: { activityId: number }) {
+  const { t } = useLocale()
+  const { unit } = useUnit()
+  const [data, setData] = useState<MatchesPayloadT | null>(null)
+  useEffect(() => {
+    const athleteId = readActiveAthlete()
+    if (!athleteId) return
+    activityMatches(athleteId, activityId)
+      .then(setData)
+      .catch(() => setData(null))
+  }, [activityId])
+  if (!data) return null
+  if (!data.matched) {
+    // 没匹配上是正常结果，不是错误：如实说明原因，不给空表
+    return (
+      <AnalysisCard title={t('matchesTitle')}>
+        <p className="text-xs text-muted-foreground">{t(data.reason === 'no-gps' ? 'matchesNoGps' : 'matchesNoMatch')}</p>
+      </AnalysisCard>
+    )
+  }
+  return (
+    <AnalysisCard
+      title={t('matchesTitle')}
+      note={t('matchesCount', { n: data.count, rank: data.rank })}
+    >
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-left text-xs text-muted-foreground">
+            <th className="font-normal">{t('matchesColRank')}</th>
+            <th className="font-normal">{t('pbColDate')}</th>
+            <th className="font-normal">{t('splitsColPace')}</th>
+            <th className="font-normal">{t('matchesColDelta')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.matches.map((m, i) => (
+            <tr key={m.activityId} className={`border-t border-border ${m.isThisOne ? 'text-accent' : ''}`}>
+              <td className="py-1 font-mono">{i + 1}</td>
+              <td className="py-1">
+                <Link className="hover:underline" to={`/activities/${m.activityId}`}>
+                  {m.date}
+                </Link>
+              </td>
+              <td className="py-1 font-mono">{formatPace(m.paceSecsPerKm, unit)}</td>
+              <td className="py-1 font-mono text-muted-foreground">
+                {m.deltaVsBestSecs === 0 ? '—' : `+${Math.round(m.deltaVsBestSecs)}s`}
+              </td>
             </tr>
           ))}
         </tbody>
