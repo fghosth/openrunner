@@ -5,6 +5,7 @@
 #   1. index.html 引用的 hash 文件不存在（变异测试复现过的形态）
 #   2. Docker 忘 COPY dist 进 embed 目录（Round 28 事故）
 #   3. make ui-dist 之后忘了 make build —— 二进制比 dist 旧
+#   4. 改了 web/src 但只跑 make build —— 整条链一致地旧（见下方第 3 项检查）
 #
 # 用法: check-bundle.sh <embed_dist_dir> [binary]
 #   dist 自检 + （给了二进制时）二进制内含同名资产 + （UI 有产物时）embed 与 UI 构建一致
@@ -32,7 +33,12 @@ if [ -n "$BIN" ] && [ -f "$BIN" ]; then
   done
 fi
 
-# 3) UI 仓库若存在构建产物，embed 目录必须与之一致（拦住「npm run build 了但没拷贝」）。
+# 3) 前端源码必须不比构建产物新（委托 check-ui-fresh.sh，逻辑只有一份）。
+#    make build 已把它做成前置依赖，这里再查一次是为了 Docker 与手工调用
+#    直接跑 check-bundle.sh 时同样拦得住。
+"$(CDPATH= cd -- "$(dirname "$0")" && pwd)/check-ui-fresh.sh"
+
+# 4) UI 仓库若存在构建产物，embed 目录必须与之一致（拦住「npm run build 了但没拷贝」）。
 #    以主仓库根为基准解析相对路径；Docker 构建阶段没有这个目录，自动跳过。
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 ui_index="$script_dir/../web/dist/index.html"
