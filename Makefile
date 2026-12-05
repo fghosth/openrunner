@@ -1,4 +1,4 @@
-.PHONY: build ui-dist run dev test vet clean check-ui help \
+.PHONY: build ui-dist run dev test vet clean check-ui check-ui-fresh help \
        docker-build docker-up docker-down docker-logs docker-ps docker-clean docker-rm e2e \
        backup golden-check
 
@@ -11,7 +11,10 @@ ui-dist:
 
 # 单二进制构建（默认 SQLite，纯 Go 驱动无 cgo）
 # 构建后核验产物链路（dist 自洽 + 二进制含同名资产 + 与 UI 构建一致），拦住白屏三形态
-build:
+#
+# check-ui-fresh 放在**依赖**里而不是构建之后：embed 发生在编译期，
+# 先编译再报「前端是旧的」会留下一个构建失败但二进制是旧前端的现场。
+build: check-ui-fresh
 	CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION)" -o dist/openrunner ./server/cmd/openrunner-server
 	./scripts/check-bundle.sh server/web/dist dist/openrunner
 
@@ -22,6 +25,10 @@ run: build check-ui
 # 首次/完整运行：先构建前端再启动
 dev: ui-dist build
 	./dist/openrunner --addr :8080 --data ./data
+
+# 自检：前端源码是否比构建产物新（改了 web/ 却只跑 make build 的坑）
+check-ui-fresh:
+	./scripts/check-ui-fresh.sh
 
 # 自检：嵌入的前端产物是否存在
 check-ui:
@@ -34,7 +41,7 @@ help:
 	@echo "openrunner 常用命令："
 	@echo "  make dev           首次运行：构建前端 + 后端，然后启动（推荐）"
 	@echo "  make ui-dist       仅构建前端并复制到 server/web/dist"
-	@echo "  make build         仅构建 Go 单二进制 -> dist/openrunner"
+	@echo "  make build         仅构建 Go 单二进制 -> dist/openrunner（前端源码更新时会拒绝）"
 	@echo "  make run           启动（要求已 make ui-dist）"
 	@echo "  make test          运行 core 与 server 的全部测试 + vet"
 	@echo "  make clean         删除 dist/ 与 data/"
