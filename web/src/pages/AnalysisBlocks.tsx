@@ -14,7 +14,7 @@ import {
   type PBPayloadT,
   type SplitsPayloadT,
 } from '../api'
-import { formatDuration, formatPace, paceUnit, useUnit } from '../units'
+import { formatDistance, formatDuration, formatPace, paceUnit, useUnit } from '../units'
 import { readActiveAthlete } from '../athlete'
 import { useLocale } from '../i18n'
 import { joinRefs, useNarrowWidth } from '../useNarrow'
@@ -301,6 +301,7 @@ export function MatchesBlock({ activityId }: { activityId: number }) {
           <tr className="text-left text-xs text-muted-foreground">
             <th className="font-normal">{t('matchesColRank')}</th>
             <th className="font-normal">{t('pbColDate')}</th>
+            <th className="font-normal">{t('pbColDistance')}</th>
             <th className="font-normal">{t('splitsColPace')}</th>
             <th className="font-normal">{t('matchesColDelta')}</th>
           </tr>
@@ -314,9 +315,14 @@ export function MatchesBlock({ activityId }: { activityId: number }) {
                   {m.date}
                 </Link>
               </td>
+              {/* 距离必须显示：同路线允许总距离差 2km，不显示距离的话
+                  "配速更慢但名次更前"看起来像 bug（其实是不同长度）。 */}
+              <td className="py-1 font-mono text-muted-foreground">
+                {formatDistance(m.distanceM, unit)}
+              </td>
               <td className="py-1 font-mono">{formatPace(m.paceSecsPerKm, unit)}</td>
               <td className="py-1 font-mono text-muted-foreground">
-                {m.deltaVsBestSecs === 0 ? '—' : `+${Math.round(m.deltaVsBestSecs)}s`}
+                {m.deltaVsBestPaceSecs === 0 ? '—' : `+${Math.round(m.deltaVsBestPaceSecs)}s/km`}
               </td>
             </tr>
           ))}

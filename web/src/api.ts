@@ -961,8 +961,9 @@ export const bestEfforts = (athleteId: number) =>
   authedFetch<PBPayloadT>(`/api/athletes/${athleteId}/best-efforts`)
 
 export type MatchRowT = {
-  activityId: number; date: string; secs: number; paceSecsPerKm: number
-  deltaVsBestSecs: number; isThisOne: boolean
+  activityId: number; date: string; secs: number; distanceM: number; paceSecsPerKm: number
+  // 与最快一场的**配速**差（秒/公里）。名次也按配速排，两者同口径。
+  deltaVsBestPaceSecs: number; isThisOne: boolean
 }
 export type MatchesPayloadT =
   | { matched: false; reason: 'no-gps' | 'no-match' | 'planned' }

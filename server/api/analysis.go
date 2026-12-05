@@ -229,9 +229,13 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 			ActivityID    uint    `json:"activityId"`
 			Date          string  `json:"date"`
 			Secs          float64 `json:"secs"`
+			DistanceM     float64 `json:"distanceM"`
 			PaceSecsPerKm float64 `json:"paceSecsPerKm"`
-			DeltaVsBest   float64 `json:"deltaVsBestSecs"`
-			IsThisOne     bool    `json:"isThisOne"`
+			// 与最快一场的**配速**差（秒/公里）。以前是总用时差，
+			// 但名次也改成按配速排了，两者必须同口径，否则表里会出现
+			// "第 2 名配速更快却排后面"这种自相矛盾。
+			DeltaVsBest float64 `json:"deltaVsBestPaceSecs"`
+			IsThisOne   bool    `json:"isThisOne"`
 		}
 		items := []match{}
 		for _, a := range rows {
@@ -245,6 +249,7 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 			items = append(items, match{ActivityID: a.ID,
 				Date:          time.Unix(a.StartTime, 0).Local().Format("2006-01-02"),
 				Secs:          secs,
+				DistanceM:     a.DistanceM,
 				PaceSecsPerKm: secs / a.DistanceM * 1000,
 				IsThisOne:     a.ID == uint(activityID)})
 		}
@@ -254,10 +259,13 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "no-match"})
 			return
 		}
-		// 名次按用时升序；同用时按日期新的在前，保证名次稳定
+		// 名次按**配速**升序，不是总用时。同路线的判定允许总距离差 2km，
+		// 按总用时排会出现"跑得慢的那场反而名次靠前"（距离短所以用时少），
+		// 表里配速列和名次直接打架。配速才是"同一条路线谁跑得好"的公平口径。
+		// 同配速按日期新的在前，保证名次稳定。
 		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].Secs != items[j].Secs {
-				return items[i].Secs < items[j].Secs
+			if items[i].PaceSecsPerKm != items[j].PaceSecsPerKm {
+				return items[i].PaceSecsPerKm < items[j].PaceSecsPerKm
 			}
 			return items[i].Date > items[j].Date
 		})
@@ -276,7 +284,7 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 		}
 		best := items[0]
 		for i := range items {
-			items[i].DeltaVsBest = items[i].Secs - best.Secs
+			items[i].DeltaVsBest = items[i].PaceSecsPerKm - best.PaceSecsPerKm
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"matched": true, "count": len(items), "rank": rank,

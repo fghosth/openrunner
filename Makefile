@@ -1,6 +1,6 @@
 .PHONY: build ui-dist run dev test vet clean check-ui check-ui-fresh help \
        docker-build docker-up docker-down docker-logs docker-ps docker-clean docker-rm e2e \
-       backup golden-check
+       backup golden-check demo-db demo-run manual-shots
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -28,6 +28,26 @@ run: build check-ui
 # 首次/完整运行：先构建前端再启动
 dev: ui-dist build
 	./dist/openrunner --addr :8080 --data ./data
+
+
+# 演示库（手册截图用）：**结构真实、数值全假**，默认跨 8 年。
+# 真实库是本人训练史，不能拿去当手册配图；空库又渲染不出有意义的图表。
+# --today 固定"今天"，同一 --seed 产出完全相同的库，截图可复现。
+DEMO_DIR  ?= /tmp/openrunner-demo
+DEMO_YEARS ?= 8
+demo-db: build
+	@rm -rf $(DEMO_DIR)
+	cd server && go run ./cmd/openrunner-demo --data $(DEMO_DIR) --years $(DEMO_YEARS) \
+	  --copy-races ./data/openrunner.db > /tmp/openrunner-demo-token.txt 2>/dev/null
+	@echo "演示库已生成：$(DEMO_DIR)"
+	@echo "TOKEN 见 /tmp/openrunner-demo-token.txt"
+
+demo-run: demo-db
+	TZ=Asia/Shanghai ./dist/openrunner --addr :18090 --data $(DEMO_DIR)
+
+# 重生成手册截图：自己生成演示库、起隔离实例、抓图、收尾（见脚本内注释）
+manual-shots: ui-dist build
+	./scripts/manual-shots.sh
 
 # 自检：前端源码是否比构建产物新（改了 web/ 却只跑 make build 的坑）
 check-ui-fresh:
