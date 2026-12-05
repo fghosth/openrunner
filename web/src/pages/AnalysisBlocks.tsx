@@ -344,41 +344,49 @@ export default function BestEffortsPage() {
     .sort((a, b) => (a.distanceM ?? 0) - (b.distanceM ?? 0))
   const duration = (data?.records ?? []).filter((r) => r.kind === 'duration').sort((a, b) => (a.targetSecs ?? 0) - (b.targetSecs ?? 0))
   return (
-    <main className="mx-auto max-w-3xl p-4">
+    // 版心跟着窗口走（--page-max），和其它数据页一致。
+    // 之前写死 max-w-3xl，宽屏上整页缩在中间一小块 —— 这个坑用户已经反馈过两次。
+    <main className="mx-auto max-w-[var(--page-max)] px-4 py-6 sm:px-6">
       <h1 className="mb-1 text-lg font-medium">{t('pbTitle')}</h1>
       {data && <p className="mb-4 text-xs text-muted-foreground">{t('pbScanned', { n: data.scanned })}</p>}
       {error && <p className="text-sm text-danger">{error}</p>}
-      {data && distance.length === 0 && duration.length === 0 && <p className="text-sm text-muted-foreground">{t('pbEmpty')}</p>}
-      {[distance, duration].map((rows, i) =>
-        rows.length === 0 ? null : (
-          <table key={i} className="mb-6 w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-muted-foreground">
-                <th className="font-normal">{i === 0 ? 'Distance' : 'Duration'}</th>
-                <th className="font-normal">{t('splitsColPace')}</th>
-                <th className="font-normal">{i === 0 ? t('splitsColTime') : 'Distance'}</th>
-                <th className="font-normal">{t('pbColDate')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.kind + r.label} className="border-t border-border">
-                  <td className="py-1">{r.labelKey ? t(r.labelKey as never) : r.label}</td>
-                  <td className="py-1 font-mono">{formatPace(r.paceSecsPerKm, unit)}</td>
-                  <td className="py-1 font-mono text-muted-foreground">
-                    {r.kind === 'distance' ? formatDuration(r.seconds) : `${((r.bestDistanceM ?? 0) / 1000).toFixed(2)} km`}
-                  </td>
-                  <td className="py-1">
-                    <Link className="text-accent hover:underline" to={`/activities/${r.activityId}`}>
-                      {r.date}
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ),
+      {data && distance.length === 0 && duration.length === 0 && (
+        <p className="text-sm text-muted-foreground">{t('pbEmpty')}</p>
       )}
+      {/* 两张表宽屏并排：四列的表单独铺满 2560 会让每列之间空出一整屏，
+          并排才是「伸缩到合适的宽度」而不是单纯变宽。 */}
+      <div className="grid gap-x-8 gap-y-2 lg:grid-cols-2">
+        {[distance, duration].map((rows, i) =>
+          rows.length === 0 ? null : (
+            <table key={i} className="mb-4 w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-muted-foreground">
+                  <th className="font-normal">{i === 0 ? t('pbColDistance') : t('pbColDuration')}</th>
+                  <th className="font-normal">{t('splitsColPace')}</th>
+                  <th className="font-normal">{i === 0 ? t('splitsColTime') : t('pbColDistance')}</th>
+                  <th className="font-normal">{t('pbColDate')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.kind + r.label} className="border-t border-border">
+                    <td className="py-1">{r.labelKey ? t(r.labelKey as never) : r.label}</td>
+                    <td className="py-1 font-mono">{formatPace(r.paceSecsPerKm, unit)}</td>
+                    <td className="py-1 font-mono text-muted-foreground">
+                      {r.kind === 'distance' ? formatDuration(r.seconds) : `${((r.bestDistanceM ?? 0) / 1000).toFixed(2)} km`}
+                    </td>
+                    <td className="py-1">
+                      <Link className="text-accent hover:underline" to={`/activities/${r.activityId}`}>
+                        {r.date}
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ),
+        )}
+      </div>
     </main>
   )
 }

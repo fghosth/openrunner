@@ -516,3 +516,50 @@ func TestWriteJSONFailsLoudOnUnencodableBody(t *testing.T) {
 		t.Error("错误响应缺 message")
 	}
 }
+
+// 「已扫描最近 N 场跑步」的 N 必须是**真的扫了多少场**，不是最好成绩的条数。
+// 之前这里填 len(records)，页面在 200+ 场数据上写着「已扫描最近 10 场跑步」。
+func TestBestEffortsScannedCountsActivities(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	base := time.Date(2026, 3, 1, 8, 0, 0, 0, time.Local)
+	// 5 场带流的跑步（各 1 小时，产出 10 条最好成绩）+ 1 场计划课（不参与）
+	// + 1 场无流的跑步（不参与）。场次与记录条数**故意不相等**：
+	// 两者相等时这个测试抓不出「把条数当场次」那个 bug。
+	for i := 0; i < 5; i++ {
+		st, act := gpsRun(31.2, 121.5, 0.01, 12, 3600+i*60, base.Add(time.Duration(i)*24*time.Hour))
+		if _, err := store.CreateActivityWithStream(db.Gorm(), 1, act, st, "manual", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.CreateActivityWithStream(db.Gorm(), 1, core.Activity{
+		Sport: core.SportRun, StartTime: base, Duration: time.Hour, TimerSecs: 3600,
+		Distance: 10000, IsPlanned: true,
+	}, core.Stream{RecIntervalSecs: 1, DistanceM: []float64{0, 100}}, "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateActivityWithStream(db.Gorm(), 1, core.Activity{
+		Sport: core.SportRun, StartTime: base, Duration: time.Hour, TimerSecs: 3600, Distance: 10000,
+	}, core.Stream{}, "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	w := do(h, http.MethodGet, "/api/athletes/1/best-efforts", token, "")
+	var out struct {
+		Records []map[string]any `json:"records"`
+		Scanned int              `json:"scanned"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Scanned != 5 {
+		t.Errorf("scanned 应为参与扫描的 5 场（计划课与无流的不算），实际 %d", out.Scanned)
+	}
+	if len(out.Records) == 0 {
+		t.Fatal("没有最好成绩")
+	}
+	if out.Scanned == len(out.Records) {
+		t.Errorf("scanned(%d) 不该等于记录条数(%d)：等于就说明又把条数当场次报了", out.Scanned, len(out.Records))
+	}
+}

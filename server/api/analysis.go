@@ -142,7 +142,19 @@ func handleBestEfforts(db *gorm.DB) http.HandlerFunc {
 			items = append(items, record{pbResult: b,
 				Date: time.Unix(b.ActivityStart, 0).Local().Format("2006-01-02")})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"records": items, "scanned": len(items)})
+		// scanned 必须是**真的扫了多少场**，不是记录条数。
+		// 之前这里填 len(items)（=最好成绩条数），页面写着「已扫描最近 10 场跑步」，
+		// 而实际扫了 200 多场 —— 数字看着合理但完全是错的，比不写更糟。
+		// 口径与 computePersonalBests 的筛选条件逐字一致（同样的 has_stream + 非计划课），
+		// 一次带索引的 count，不去解任何流。
+		var scanned int64
+		if err := db.Model(&store.ActivityModel{}).
+			Where("athlete_id = ? AND sport = ? AND has_stream = ? AND is_planned = ?",
+				uint(athleteID), string(core.SportRun), true, false).
+			Count(&scanned).Error; err != nil {
+			scanned = 0
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"records": items, "scanned": scanned})
 	}
 }
 
