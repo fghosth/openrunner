@@ -359,3 +359,69 @@ func TestMatchesRejectsPlannedTarget(t *testing.T) {
 		t.Errorf("计划课应返回 matched=false/planned，实际 %+v", out)
 	}
 }
+
+// 备份/恢复必须带上设备分段（v3）：少了它，一次「备份→恢复」就把分段全丢了，
+// 而用户看不出任何异常。v2 老文件仍然可导入（laps 缺失按没有分段处理）。
+func TestExportImportRoundTripKeepsLaps(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	stream, act := hillyStream()
+	act.Laps = core.CleanLaps([]core.Lap{
+		{DistanceM: 1500, Secs: 400, AvgHr: 148, ElevationM: 3},
+		{DistanceM: 2500, Secs: 600, AvgHr: 155, ElevationM: 5},
+	})
+	if _, err := store.CreateActivityWithStream(db.Gorm(), 1, act, stream, "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	w := do(h, http.MethodGet, "/api/athletes/1/export", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("export %d", w.Code)
+	}
+	body := w.Body.String()
+	var dump struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Activities    []struct {
+			Laps []core.Lap `json:"laps"`
+		} `json:"activities"`
+	}
+	if err := json.Unmarshal([]byte(body), &dump); err != nil {
+		t.Fatal(err)
+	}
+	if dump.SchemaVersion < 3 {
+		t.Errorf("带分段的导出应至少是 v3，实际 %d", dump.SchemaVersion)
+	}
+	if len(dump.Activities) != 1 || len(dump.Activities[0].Laps) != 2 {
+		t.Fatalf("导出没带出分段：%+v", dump.Activities)
+	}
+
+	// 导入到另一个档案 → 分段必须原样回来（/splits 报 source=device）
+	if w := do(h, http.MethodPost, "/api/athletes", token, `{"name":"恢复目标"}`); w.Code != http.StatusCreated {
+		t.Fatalf("建档案 %d %s", w.Code, w.Body.String())
+	}
+	w = do(h, http.MethodPost, "/api/athletes/2/import", token, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("import %d %s", w.Code, w.Body.String())
+	}
+	var list []struct {
+		ID uint `json:"id"`
+	}
+	lw := do(h, http.MethodGet, "/api/athletes/2/activities", token, "")
+	if err := json.Unmarshal(lw.Body.Bytes(), &list); err != nil || len(list) == 0 {
+		t.Fatalf("恢复后没有活动：%v %s", err, lw.Body.String())
+	}
+	sw := do(h, http.MethodGet, "/api/athletes/2/activities/"+strconv.Itoa(int(list[0].ID))+"/splits", token, "")
+	var sp struct {
+		Splits []struct {
+			ToM float64 `json:"toM"`
+		} `json:"splits"`
+		Source string `json:"source"`
+	}
+	if err := json.Unmarshal(sw.Body.Bytes(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	if sp.Source != "device" || len(sp.Splits) != 2 || sp.Splits[1].ToM != 4000 {
+		t.Errorf("恢复后分段丢了：source=%q splits=%+v", sp.Source, sp.Splits)
+	}
+}

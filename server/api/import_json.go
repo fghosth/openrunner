@@ -219,6 +219,9 @@ func handleImportJSON(db *gorm.DB) http.HandlerFunc {
 				ElevationGain: ea.ElevationGainM,
 				IsPlanned:     ea.IsPlanned,
 				AvgHr:         ea.AvgHr,
+				// v3 起导出文件带设备分段；v2 及更早没有这个字段（nil）。
+				// 交给 CreateActivityWithStream 与活动同事务落库。
+				Laps: ea.Laps,
 			}
 			if err := act.Validate(); err != nil {
 				res.ActivitiesSkipped++ // 脏记录跳过（如 sport 不在收录范围）

@@ -8,12 +8,16 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/fghosth/openrunner/core"
 	"github.com/fghosth/openrunner/server/store"
 	"gorm.io/gorm"
 )
 
 // exportSchemaVersion 导出格式版本（结构变更时递增，便于导入端兼容判断）。
-const exportSchemaVersion = 2
+//
+// v3：活动带 Laps（设备分段）。v2 及更早没有这个字段 —— 导入侧对老文件按 nil 处理，
+// 所以备份恢复旧格式仍然可用，只是恢复不出分段（因为文件里本来就没有）。
+const exportSchemaVersion = 3
 
 // exportActivity 导出用活动形态：summary + metrics + stream（base64）。
 type exportActivity struct {
@@ -31,6 +35,9 @@ type exportActivity struct {
 	Source         string      `json:"source"`
 	Metrics        *metricsDTO `json:"metrics"`
 	Stream         string      `json:"stream,omitempty"` // base64(JSON core.Stream)
+	// Laps 是设备分段（v3）。为空表示这台设备/这个文件没有分段，
+	// 恢复时会退化成「自动每公里」——与导入当场的口径一致。
+	Laps []core.Lap `json:"laps,omitempty"`
 }
 
 // exportHeader 导出头部：版本 + 档案 + 全部配置。
@@ -149,6 +156,9 @@ func handleExport(db *gorm.DB) http.HandlerFunc {
 					return
 				}
 				out.Stream = base64.StdEncoding.EncodeToString(sm.Data)
+			}
+			if laps, lerr := store.GetActivityLaps(db, a.ID); lerr == nil {
+				out.Laps = laps // 空则省略，恢复端按「没有分段」处理
 			}
 			if i > 0 {
 				if _, err := w.Write([]byte(",")); err != nil {
