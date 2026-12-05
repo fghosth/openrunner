@@ -124,3 +124,42 @@ func TestHandlerNeverPanicsWithoutDist(t *testing.T) {
 		t.Errorf("状态码 = %d，期望 200 或 503", rec.Code)
 	}
 }
+
+// /api/* 不是页面：未知接口路径必须 404 JSON，不能落到 SPA 回退。
+//
+// 实际踩到过：GET /api/races/grades（只注册了 POST）返回 200 + index.html，
+// 前端 res.json() 抛 "Unexpected token '<'"。SPA 回退挂在 "/" 上，而 "/"
+// 匹配任意方法，所以 ServeMux 的自动 405 也救不了。
+func TestUnknownAPIPathIs404JSON(t *testing.T) {
+	for _, p := range []string{"/api/does-not-exist", "/api/races/grades", "/api"} {
+		rec := httptest.NewRecorder()
+		spaHandler(fakeDist()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s 状态码 = %d，期望 404", p, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Errorf("%s 的 Content-Type = %q，期望 JSON（不能是 text/html）", p, ct)
+		}
+		if body := rec.Body.String(); strings.Contains(body, "<!doctype") {
+			t.Errorf("%s 回了 index.html：%q", p, body)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s 的 Cache-Control = %q，期望 no-store（别把 404 记进缓存）", p, cc)
+		}
+	}
+}
+
+// SPA 路由不受影响：非 api 前缀的未知路径仍然回 index.html。
+func TestNonAPIPathStillFallsBackToIndex(t *testing.T) {
+	for _, p := range []string{"/trends", "/activities/42", "/best-efforts"} {
+		rec := httptest.NewRecorder()
+		spaHandler(fakeDist()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s 状态码 = %d，期望 200（SPA 路由）", p, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "openrunner") {
+			t.Errorf("%s 没回 index.html：%q", p, rec.Body.String())
+		}
+	}
+}

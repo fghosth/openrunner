@@ -55,6 +55,21 @@ func spaHandler(sub fs.FS) http.Handler {
 		if path == "" {
 			path = "index.html"
 		}
+		// /api/* 不是页面：未知的接口路径必须回 404 JSON，不能落到 SPA 回退。
+		//
+		// 为什么会被兜住：SPA 回退挂在 "/" 上，而 "/" 匹配任意方法。
+		// GET /api/races/grades 虽然有 POST 那条更具体的路由，但它方法不匹配、
+		// 又因为 "/" 是合法匹配而拿不到 ServeMux 的自动 405，于是落到这里。
+		// 后果是前端的端点笔误拿到 "200 + index.html"，res.json() 抛
+		// "Unexpected token '<'"，排查方向完全跑偏。
+		if path == "api" || strings.HasPrefix(path, "api/") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			// 不缓存：一次手滑不该把这个 404 记进浏览器缓存
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"接口不存在"}` + "\n"))
+			return
+		}
 		served := path
 		switch {
 		case path == "index.html":
