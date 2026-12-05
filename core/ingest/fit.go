@@ -69,7 +69,42 @@ func ParseFIT(r io.Reader) (core.Activity, core.Stream, error) {
 	if stream.Seconds() == 0 {
 		return core.Activity{}, core.Stream{}, fmt.Errorf("FIT 文件没有 Record 数据")
 	}
+	activity.Laps = lapsFromFIT(act.Laps)
 	return activity, stream, nil
+}
+
+// lapsFromFIT 把设备 Lap 归一成 core.Lap。
+//
+// 口径与 Session 保持一致：时长优先 TotalTimerTime（不含停表），距离 scale 100 → m。
+// 不足 2 段时返回 nil —— 单段就是整场，不能当分段用（见 core.CleanLaps）。
+func lapsFromFIT(laps []*mesgdef.Lap) []core.Lap {
+	out := make([]core.Lap, 0, len(laps))
+	for _, l := range laps {
+		if l == nil {
+			continue
+		}
+		lap := core.Lap{}
+		switch {
+		case l.TotalTimerTime != basetype.Uint32Invalid && l.TotalTimerTime > 0:
+			lap.Secs = float64(l.TotalTimerTime) / 1000
+		case l.TotalElapsedTime != basetype.Uint32Invalid:
+			lap.Secs = float64(l.TotalElapsedTime) / 1000
+		}
+		if l.TotalDistance != basetype.Uint32Invalid {
+			lap.DistanceM = float64(l.TotalDistance) / 100
+		}
+		if l.AvgHeartRate != basetype.Uint8Invalid {
+			lap.AvgHr = float64(l.AvgHeartRate)
+		}
+		if l.TotalAscent != basetype.Uint16Invalid {
+			lap.ElevationM = float64(l.TotalAscent)
+		}
+		if !l.StartTime.IsZero() {
+			lap.StartTime = l.StartTime
+		}
+		out = append(out, lap)
+	}
+	return core.CleanLaps(out)
 }
 
 func sampleFromRecord(rec *mesgdef.Record) core.Sample {

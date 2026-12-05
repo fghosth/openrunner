@@ -9,7 +9,7 @@ import { useLocale } from '../i18n'
 import { fmtDateTime } from '../format'
 import type { TKey } from '../i18n'
 import CoachActivityAnalysisBlock from './CoachActivityAnalysis'
-import { EffortsBlock, GapBlock, SplitsBlock } from './AnalysisBlocks'
+import { EffortsBlock, GapBlock, MatchesBlock, SplitsBlock } from './AnalysisBlocks'
 import { GT, InfoTip } from '../glossary-term'
 import { joinRefs, useNarrowWidth } from '../useNarrow'
 
@@ -378,6 +378,7 @@ export default function ActivityDetail() {
           <GapBlock activityId={Number(id)} />
           <EffortsBlock activityId={Number(id)} />
           <SplitsBlock activityId={Number(id)} />
+          <MatchesBlock activityId={Number(id)} />
         </>
       )}
       {activity.metrics?.isEstimated && (

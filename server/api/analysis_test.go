@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -175,5 +176,147 @@ func TestAnalysisEndpoints(t *testing.T) {
 	}
 	if kinds["distance"] == 0 || kinds["duration"] == 0 {
 		t.Errorf("PB 表应同时含距离类与时长类，实际 %v", kinds)
+	}
+}
+
+// 设备分段优先于自动每公里分段（票 04）。
+//
+// 两者的边界能差几百米，把自动分段冒充设备分段是最糟糕的错法：
+// 用户会拿它去核对训练课里的「第 3 圈 400m」。
+func TestSplitsPrefersDeviceLaps(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	stream, act := hillyStream()
+	act.Laps = core.CleanLaps([]core.Lap{
+		{DistanceM: 1500, Secs: 400, AvgHr: 148},
+		{DistanceM: 2500, Secs: 600, AvgHr: 155},
+	})
+	if _, err := store.CreateActivityWithStream(db.Gorm(), 1, act, stream, "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	w := do(h, http.MethodGet, "/api/athletes/1/activities/1/splits", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("splits %d", w.Code)
+	}
+	var sp struct {
+		Splits []struct {
+			Index int     `json:"index"`
+			ToM   float64 `json:"toM"`
+			Secs  float64 `json:"secs"`
+			AvgHr float64 `json:"avgHr"`
+		} `json:"splits"`
+		Source string `json:"source"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	if sp.Source != "device" {
+		t.Fatalf("有设备分段必须标 device，实际 %q", sp.Source)
+	}
+	if len(sp.Splits) != 2 {
+		t.Fatalf("应给出设备的 2 段，实际 %d", len(sp.Splits))
+	}
+	if sp.Splits[0].ToM != 1500 || sp.Splits[1].ToM != 4000 {
+		t.Errorf("累计距离应按设备段：%+v", sp.Splits)
+	}
+	if sp.Splits[0].AvgHr != 148 {
+		t.Errorf("设备段的平均心率丢了：%+v", sp.Splits[0])
+	}
+	// 配速按该段自己的距离：1500m/400s = 266.67 s/km
+	if math.Abs(sp.Splits[0].Secs/sp.Splits[0].ToM*1000-266.6667) > 0.01 {
+		t.Errorf("第一段配速不对：%+v", sp.Splits[0])
+	}
+}
+
+// gpsRun 造一条有 GPS 的跑步：起点 (lat0,lon0)，终点向纬度方向偏移 endDeg。
+func gpsRun(lat0, lon0, endDeg, kph float64, secs int, start time.Time) (core.Stream, core.Activity) {
+	st := core.Stream{RecIntervalSecs: 1}
+	act := core.Activity{
+		Sport: core.SportRun, StartTime: start,
+		Duration: time.Duration(secs) * time.Second, TimerSecs: secs,
+	}
+	metersPerSec := kph / 3.6
+	n := secs
+	for i := 0; i < n; i++ {
+		f := float64(i) / float64(max(n-1, 1))
+		st.Latitude = append(st.Latitude, lat0+endDeg*f)
+		st.Longitude = append(st.Longitude, lon0)
+		st.SpeedKph = append(st.SpeedKph, kph)
+		st.DistanceM = append(st.DistanceM, float64(i)*metersPerSec)
+	}
+	act.Distance = st.DistanceM[len(st.DistanceM)-1]
+	return st, act
+}
+
+// 同路线历史对比（票 05）：场数、名次、最快、与最快的差值。
+func TestActivityMatches(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	base := time.Date(2026, 3, 1, 8, 0, 0, 0, time.Local)
+	const day = 24 * time.Hour
+
+	mk := func(lat0 float64, secs int, when time.Time) uint {
+		st, act := gpsRun(lat0, 121.5, 0.01, 12, secs, when)
+		id, err := store.CreateActivityWithStream(db.Gorm(), 1, act, st, "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	idA := mk(31.2, 1000, base)     // 本场
+	mk(31.2005, 900, base.Add(day)) // 同路线，最快
+	mk(31.25, 800, base.Add(2*day)) // 另一条路线（起点差约 5km）
+
+	var got struct {
+		Matched bool `json:"matched"`
+		Count   int  `json:"count"`
+		Rank    int  `json:"rank"`
+		Best    struct {
+			ActivityID uint    `json:"activityId"`
+			Secs       float64 `json:"secs"`
+			PaceSecs   float64 `json:"paceSecsPerKm"`
+		} `json:"best"`
+		Matches []struct {
+			ActivityID  uint    `json:"activityId"`
+			DeltaVsBest float64 `json:"deltaVsBestSecs"`
+			IsThisOne   bool    `json:"isThisOne"`
+		} `json:"matches"`
+	}
+	w := do(h, http.MethodGet, "/api/athletes/1/activities/"+strconv.Itoa(int(idA))+"/matches", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("matches %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Matched || got.Count != 2 {
+		t.Fatalf("同路线应有 2 场，实际 matched=%v count=%d", got.Matched, got.Count)
+	}
+	if got.Rank != 2 {
+		t.Errorf("本场应排第 2，实际 %d", got.Rank)
+	}
+	if got.Best.Secs != 900 {
+		t.Errorf("最快应为 900s，实际 %v", got.Best.Secs)
+	}
+	if math.Abs(got.Matches[1].DeltaVsBest-100) > 1e-6 {
+		t.Errorf("本场比最快慢 100s，实际 %v", got.Matches[1].DeltaVsBest)
+	}
+	if !got.Matches[1].IsThisOne {
+		t.Error("本场没被标出来")
+	}
+
+	// 没匹配上的路线：如实给 matched=false，不给空表假装「跑过 0 次」
+	w = do(h, http.MethodGet, "/api/athletes/1/activities/3/matches", token, "")
+	var none struct {
+		Matched bool   `json:"matched"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &none); err != nil {
+		t.Fatal(err)
+	}
+	if none.Matched || none.Reason != "no-match" {
+		t.Errorf("孤立路线应报 no-match，实际 %+v", none)
 	}
 }
