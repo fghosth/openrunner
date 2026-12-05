@@ -56,9 +56,11 @@ export function formatDistance(meters: number, unit: Unit, digits?: number): str
 export function formatPace(secsPerKm: number, unit: Unit): string {
   if (!secsPerKm || !Number.isFinite(secsPerKm)) return '—'
   const v = unit === 'imperial' ? secsPerKm * KM_PER_MILE : secsPerKm
-  const m = Math.floor(v / 60)
-  const s = Math.round(v % 60)
-  return `${m}:${String(s).padStart(2, '0')}`
+  // 先四舍五入到整秒再拆位。分开取整会出 "5:60"：359.6 s/km 时
+  // floor(359.6/60)=5、round(59.6)=60 → "5:60"，而且不向分钟进位。
+  // 演示库的同路线对比表里实拍到过这个值。
+  const total = Math.round(v)
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
 /** 时长（秒）→ mm:ss / h:mm:ss。**

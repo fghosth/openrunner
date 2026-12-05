@@ -22,9 +22,14 @@ export default function ProfileCard({
   const initial = name.trim().slice(0, 1).toUpperCase()
   const all = data.totals.all
 
-  // 活跃天数：取 dashboard 的逐日数据（选定年份）；跨年累计用 all 的次数近似不够准，
-  // 这里只报「本年内有活动的天数」，措辞上也这么写。
-  const activeDays = data.daily.filter((d) => d.distanceM > 0).length
+  // 活跃天数只报「选定这一年里有活动的天数」，措辞上也这么写。
+  // data.daily 是**全部年份**的逐日数据（热力图跨年要并排），所以必须按年筛：
+  // 少了这层筛选，8 年库上会出现「2026 年活跃 1693 天有活动」—— 一年不可能有
+  // 1693 天。单年库里 all≈year，所以这个 bug 一直藏着没被发现。
+  const yearPrefix = `${data.year}-`
+  const activeDays = data.daily.filter(
+    (d) => d.distanceM > 0 && d.date.startsWith(yearPrefix),
+  ).length
 
   return (
     <section aria-label="个人资料卡" className="rounded-lg border border-border bg-card p-4">

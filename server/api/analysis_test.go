@@ -261,17 +261,19 @@ func TestActivityMatches(t *testing.T) {
 	base := time.Date(2026, 3, 1, 8, 0, 0, 0, time.Local)
 	const day = 24 * time.Hour
 
-	mk := func(lat0 float64, secs int, when time.Time) uint {
-		st, act := gpsRun(lat0, 121.5, 0.01, 12, secs, when)
+	mk := func(lat0, kph float64, secs int, when time.Time) uint {
+		st, act := gpsRun(lat0, 121.5, 0.01, kph, secs, when)
 		id, err := store.CreateActivityWithStream(db.Gorm(), 1, act, st, "manual", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	idA := mk(31.2, 1000, base)     // 本场
-	mk(31.2005, 900, base.Add(day)) // 同路线，最快
-	mk(31.25, 800, base.Add(2*day)) // 另一条路线（起点差约 5km）
+	// 名次与差值都按**配速**，所以"最快"那场要真的配速更快才行；
+	// 三场都用同一配速、只改时长的老写法在新口径下没有区分度。
+	idA := mk(31.2, 12, 1000, base)     // 本场：约 300 s/km
+	mk(31.2005, 13, 900, base.Add(day)) // 同路线，约 277 s/km，最快
+	mk(31.25, 12, 800, base.Add(2*day)) // 另一条路线（起点差约 5km）
 
 	var got struct {
 		Matched bool `json:"matched"`
@@ -284,7 +286,7 @@ func TestActivityMatches(t *testing.T) {
 		} `json:"best"`
 		Matches []struct {
 			ActivityID  uint    `json:"activityId"`
-			DeltaVsBest float64 `json:"deltaVsBestSecs"`
+			DeltaVsBest float64 `json:"deltaVsBestPaceSecs"`
 			IsThisOne   bool    `json:"isThisOne"`
 		} `json:"matches"`
 	}
@@ -304,8 +306,12 @@ func TestActivityMatches(t *testing.T) {
 	if got.Best.Secs != 900 {
 		t.Errorf("最快应为 900s，实际 %v", got.Best.Secs)
 	}
-	if math.Abs(got.Matches[1].DeltaVsBest-100) > 1e-6 {
-		t.Errorf("本场比最快慢 100s，实际 %v", got.Matches[1].DeltaVsBest)
+	// 差值口径是**配速**（秒/公里）：本场 300 s/km、最快 277 s/km，差约 23s/km。
+	// 旧断言写的是 100（总用时差），那个口径会让名次与配速列打架，
+	// 见 TestActivityMatchesRanksByPaceNotTime。
+	d := got.Matches[1].DeltaVsBest
+	if d < 20 || d > 26 {
+		t.Errorf("本场应比最快慢约 23 s/km，实际 %v", d)
 	}
 	if !got.Matches[1].IsThisOne {
 		t.Error("本场没被标出来")
@@ -561,5 +567,75 @@ func TestBestEffortsScannedCountsActivities(t *testing.T) {
 	}
 	if out.Scanned == len(out.Records) {
 		t.Errorf("scanned(%d) 不该等于记录条数(%d)：等于就说明又把条数当场次报了", out.Scanned, len(out.Records))
+	}
+}
+
+// 同路线但**总距离不同**时，名次必须按配速排，不能按总用时。
+//
+// 同路线判定允许总距离差 2km（见 core.SameRoute），所以"用时短"可能只是
+// 跑得短。旧实现按总用时排名，界面上就会出现「第 2 名配速更快却排在后面」，
+// 而配速列和名次直接打架 —— 用户第一反应是数据错了。
+func TestActivityMatchesRanksByPaceNotTime(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	base := time.Date(2026, 4, 1, 8, 0, 0, 0, time.Local)
+
+	// 同一条路线（起终点相同），距离差 1.5km < 2km 容忍度：
+	//   A：12 km/h × 3300s = 11.0 km，配速 300 s/km，用时 3300s
+	//   B：11 km/h × 3100s =  9.5 km，配速 327 s/km，用时 3100s
+	// B 用时更短但配速更慢 —— 按用时会把 B 排第一，按配速才是 A 第一。
+	stA, actA := gpsRun(31.2, 121.5, 0.01, 12, 3300, base)
+	idA, err := store.CreateActivityWithStream(db.Gorm(), 1, actA, stA, "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stB, actB := gpsRun(31.2, 121.5, 0.01, 11, 3100, base.Add(24*time.Hour))
+	if _, err := store.CreateActivityWithStream(db.Gorm(), 1, actB, stB, "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Matched bool `json:"matched"`
+		Count   int  `json:"count"`
+		Rank    int  `json:"rank"`
+		Best    struct {
+			ActivityID uint    `json:"activityId"`
+			Secs       float64 `json:"secs"`
+			PaceSecs   float64 `json:"paceSecsPerKm"`
+		} `json:"best"`
+		Matches []struct {
+			ActivityID uint    `json:"activityId"`
+			DistanceM  float64 `json:"distanceM"`
+			Delta      float64 `json:"deltaVsBestPaceSecs"`
+		} `json:"matches"`
+	}
+	w := do(h, http.MethodGet,
+		"/api/athletes/1/activities/"+strconv.Itoa(int(idA))+"/matches", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("matches %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Matched || got.Count != 2 {
+		t.Fatalf("同路线应有 2 场，实际 matched=%v count=%d", got.Matched, got.Count)
+	}
+	if got.Rank != 1 {
+		t.Errorf("配速更快的一场应排第 1（按总用时会排第 2，那是旧 bug），实际 %d", got.Rank)
+	}
+	if got.Best.ActivityID != idA {
+		t.Errorf("最快应为配速更快的那场")
+	}
+	// 名次必须与配速列单调一致：第 i 名的配速不得慢于第 i+1 名
+	prev := -1.0
+	for i, m := range got.Matches {
+		if prev > 0 && m.Delta < prev-1e-9 {
+			t.Errorf("第 %d 名的配速差(%v)比上一名还小，名次与配速列打架", i+1, m.Delta)
+		}
+		prev = m.Delta
+	}
+	if len(got.Matches) > 1 && got.Matches[1].DistanceM == 0 {
+		t.Error("matches 应带 distanceM：不显示距离，不同长度的名次看起来像算错")
 	}
 }
