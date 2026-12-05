@@ -973,3 +973,14 @@ export type MatchesPayloadT =
     }
 export const activityMatches = (athleteId: number, activityId: number) =>
   authedFetch<MatchesPayloadT>(`/api/athletes/${athleteId}/activities/${activityId}/matches`)
+
+// ---- 服务健康 / 版本 ----
+export type HealthT = { status: string; version: string; database: string }
+
+/** 读 /health。**故意不走 authedFetch**：这是公开端点，登录前也要能拿到版本号
+ * （未登录时报障需要它），而且它不该在 token 过期时把用户踢回登录页。 */
+export async function health(): Promise<HealthT> {
+  const res = await fetch('/health')
+  if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`)
+  return (await res.json()) as HealthT
+}

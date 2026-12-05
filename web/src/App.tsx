@@ -19,6 +19,7 @@ import {
   auth,
 } from './api'
 import CredentialForm from './CredentialForm'
+import VersionLabel from './VersionLabel'
 import Home from './pages/Home'
 import Trends from './pages/Trends'
 import SummaryPage from './pages/SummaryPage'
@@ -331,6 +332,9 @@ function AppShell() {
               {t('logout')}
             </button>
           </div>
+          {/* 版本号：报障时第一个要问的东西，放在这里一眼就能看到。
+              窄屏那行工具条已经很挤，只在宽屏侧栏底部显示。 */}
+          <VersionLabel className="hidden max-lg:hidden lg:block lg:text-center" />
         </div>
       </aside>
 
