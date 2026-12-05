@@ -88,7 +88,10 @@ func ParseGPX(r io.Reader) (core.Activity, core.Stream, error) {
 		return core.Activity{}, core.Stream{}, fmt.Errorf("GPX 中没有可用的轨迹点")
 	}
 
-	stream := core.NormalizeStream(1, samples)
+	stream, err := core.NormalizeStream(1, samples)
+	if err != nil {
+		return core.Activity{}, core.Stream{}, fmt.Errorf("GPX 时间戳异常: %w", err)
+	}
 	activity := core.Activity{
 		Sport:     sport,
 		StartTime: samples[0].T,
@@ -254,7 +257,10 @@ func ParseTCX(r io.Reader) (core.Activity, core.Stream, error) {
 		return core.Activity{}, core.Stream{}, fmt.Errorf("TCX 中没有 Trackpoint")
 	}
 
-	stream := core.NormalizeStream(1, samples)
+	stream, err := core.NormalizeStream(1, samples)
+	if err != nil {
+		return core.Activity{}, core.Stream{}, fmt.Errorf("TCX 时间戳异常: %w", err)
+	}
 	// TCX 无速度字段 → 由累计距离差分推导
 	deriveSpeedFromDistance(&stream)
 	// TCX 的 <Lap><DistanceMeters> 是**该段**距离而不是累计值，总距离必须求和。

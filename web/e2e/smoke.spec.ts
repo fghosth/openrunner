@@ -531,3 +531,26 @@ test('术语提示：键盘可聚焦，Esc 关闭', async ({ page }) => {
   await expect(tip).toHaveCount(0)
   assertClean()
 })
+
+test('会话过期（401）：任意请求 401 后自动回登录页并给提示', async ({ page }) => {
+  const assertClean = watch(page)
+  await page.addInitScript(
+    ([token]) => {
+      localStorage.setItem('openrunner.token', token)
+    },
+    [state.token],
+  )
+  await offline(page)
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('活动').first()).toBeVisible({ timeout: 8000 })
+
+  // 把 token 换成垃圾 → 下一次请求必 401（模拟 7 天有效期过期）
+  await page.evaluate(() => localStorage.setItem('openrunner.token', 'not-a-valid-token'))
+  // 点导航触发一次真正的请求
+  await page.getByRole('link', { name: '趋势' }).first().click()
+
+  // 必须回到登录页，而不是原地显示「登录已过期」
+  await expect(page.getByRole('button', { name: '登录' })).toBeVisible({ timeout: 8000 })
+  await expect(page.getByText('登录已过期')).toBeVisible()
+  assertClean()
+})

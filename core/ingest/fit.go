@@ -65,7 +65,10 @@ func ParseFIT(r io.Reader) (core.Activity, core.Stream, error) {
 		samples = append(samples, sampleFromRecord(rec))
 	}
 	// 采样间隔按记录节奏推断（smart recording 为 3-5s；硬填 1s 会把间隔当"停车"）
-	stream := core.NormalizeStream(inferIntervalSecs(act.Records), samples)
+	stream, err := core.NormalizeStream(inferIntervalSecs(act.Records), samples)
+	if err != nil {
+		return core.Activity{}, core.Stream{}, err
+	}
 	if stream.Seconds() == 0 {
 		return core.Activity{}, core.Stream{}, fmt.Errorf("FIT 文件没有 Record 数据")
 	}

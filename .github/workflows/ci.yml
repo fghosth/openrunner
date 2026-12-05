@@ -1,7 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main]
+    # develop 才是工作分支（main 停在拆库前）。只挂 main 的话，六个 job
+    # ——参照自测、core、server、MySQL 方言、ui、e2e——一次都不会跑。
+    branches: [main, develop]
   pull_request:
 
 jobs:
@@ -82,7 +84,9 @@ jobs:
           npx tsc -b --force
           npm run build
       - name: lint（0 warning 门槛）
-        run: cd web && npx oxlint src
+        # 与本地门禁同一条命令：oxlint 默认只在 error 时非零退出，
+        # 不带 --deny-warnings 会让 CI 放行本地过不了的 warning。
+        run: cd web && npx oxlint --deny-warnings src
       - name: i18n 审计（硬编码中文 + 服务端下发 key 覆盖）
         run: python3 scripts/i18n-audit.py
 

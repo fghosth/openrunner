@@ -5,7 +5,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 )
@@ -56,5 +55,3 @@ func DecryptCredential(root, ciphertext []byte) ([]byte, error) {
 	nonce, ct := ciphertext[:gcm.NonceSize()], ciphertext[gcm.NonceSize():]
 	return gcm.Open(nil, nonce, ct, nil)
 }
-
-var _ = hex.EncodeToString

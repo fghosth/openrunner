@@ -314,3 +314,31 @@ func TestGarminCNOAuth1Flow(t *testing.T) {
 		garminBaseURL = srv.URL
 	})
 }
+
+// 同一平台并发同步必须互斥（票 05）：不互斥会重复下载，
+// 且两个 importOne 都查不到重复 → 都插入 → 唯一索引报错 → 假失败。
+func TestPlatformSyncInFlightGuard(t *testing.T) {
+	// 直接占用 in-flight 标记，模拟「一次同步正在跑」
+	const key = "1/garmin"
+	platformSyncInFlight.Store(key, struct{}{})
+	defer platformSyncInFlight.Delete(key)
+
+	h, _ := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+
+	w := do(h, http.MethodPost, "/api/athletes/1/platforms/garmin/sync", token, "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("正在同步中应返回 409，实际 %d %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != syncStatusBusy {
+		t.Errorf("status 应为 %q，实际 %q", syncStatusBusy, res.Status)
+	}
+}

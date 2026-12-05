@@ -48,6 +48,7 @@ func (l *rateLimiter) allow(key string) (retryAfterSecs int, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	l.sweepLocked(now)
 	b := l.buckets[key]
 	if b == nil {
 		b = &tokenBucket{tokens: l.burst, last: now}
@@ -62,6 +63,34 @@ func (l *rateLimiter) allow(key string) (retryAfterSecs int, ok bool) {
 	need := (1 - b.tokens) / l.rate
 	return int(math.Ceil(need)), false
 }
+
+// bucketIdleTTL 是桶的闲置寿命：超过这么久没被碰过、而且已经回满的桶可以丢。
+//
+// 为什么要回收：键来自 X-Forwarded-For 首项，而文件头已经承认直连时攻击者
+// 可以伪造 XFF 换桶 —— 不回收就是「伪造百万个 XFF → 百万个桶 → 无界内存」，
+// 把「限制爆破」变成「可以打 OOM」。
+const bucketIdleTTL = 10 * time.Minute
+
+// sweepLocked 丢弃「闲置且已回满」的桶。调用方必须持锁。
+//
+// **只丢回满的**：还有欠账的桶必须留着，否则攻击者只要先把自己打到限流，
+// 再等 TTL 过去换一个伪造的 XFF 就拿到新的满桶。回满的桶与不存在的桶
+// 行为完全一致（首次访问本来就从满桶开始），所以丢它不改变任何判定。
+func (l *rateLimiter) sweepLocked(now time.Time) {
+	if len(l.buckets) < sweepThreshold {
+		return // 小表不值得每请求扫一遍
+	}
+	for k, b := range l.buckets {
+		full := b.tokens+secondsOr0(now.Sub(b.last))*l.rate >= l.burst
+		if full && now.Sub(b.last) > bucketIdleTTL {
+			delete(l.buckets, k)
+		}
+	}
+}
+
+// sweepThreshold 是触发清扫的桶数下限。正常只有个位数来源 IP，
+// 超过这个数基本就意味着有人在换 XFF 刷桶。
+const sweepThreshold = 1024
 
 // reset 清空某 key 的欠账（登录成功后调用）。
 func (l *rateLimiter) reset(key string) {

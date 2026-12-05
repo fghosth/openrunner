@@ -5,7 +5,6 @@ import (
 	"log"
 	"time"
 
-	"github.com/fghosth/openrunner/core/garmin"
 	"github.com/fghosth/openrunner/server/api"
 	"github.com/fghosth/openrunner/server/store"
 	"gorm.io/gorm"
@@ -14,7 +13,7 @@ import (
 // startScheduler 启动云同步定时任务（票 15：cron 触发）。
 // 用简单 ticker 而非 cron 表达式库：默认每 6 小时跑一次所有启用连接，
 // 间隔可用 OPENRUNNER_SYNC_INTERVAL 覆盖（Go duration 格式，如 "30m"、"6h"）。
-func startScheduler(db *gorm.DB) {
+func startScheduler(ctx context.Context, db *gorm.DB) {
 	interval := 6 * time.Hour
 	if v := envDuration("OPENRUNNER_SYNC_INTERVAL"); v > 0 {
 		interval = v
@@ -22,11 +21,27 @@ func startScheduler(db *gorm.DB) {
 	log.Printf("云同步调度已启动：每 %v 尝试一次（OPENRUNNER_SYNC_INTERVAL 可调）", interval)
 
 	go func() {
-		// 启动后先等 2 分钟（避免与应用启动争资源），之后按间隔跑
-		time.Sleep(2 * time.Minute)
+		// 启动后先等 2 分钟（避免与应用启动争资源），之后按间隔跑。
+		// 等待用 timer+select 而不是 time.Sleep：收到退出信号要能立刻停，
+		// 否则进程退出时会留下一个还在跑的 goroutine。
+		wait := func(d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-t.C:
+				return true
+			}
+		}
+		if !wait(2 * time.Minute) {
+			return
+		}
 		for {
 			runAllSyncs(db)
-			time.Sleep(interval)
+			if !wait(interval) {
+				return
+			}
 		}
 	}()
 }
@@ -49,13 +64,13 @@ func runAllSyncs(db *gorm.DB) {
 
 // startRaceCalendarScheduler 启动赛历更新循环。间隔可用 OPENRUNNER_RACES_INTERVAL 覆盖
 // （Go duration 格式，如 "12h"）；不设则默认 7 天 —— 官方赛历不会变得更快。
-func startRaceCalendarScheduler(db *gorm.DB) {
+func startRaceCalendarScheduler(ctx context.Context, db *gorm.DB) {
 	interval := 7 * 24 * time.Hour
 	if v := envDuration("OPENRUNNER_RACES_INTERVAL"); v > 0 {
 		interval = v
 	}
 	log.Printf("赛历调度已启动：每 %v 更新一次（OPENRUNNER_RACES_INTERVAL 可调）", interval)
-	api.StartRaceCalendarScheduler(context.Background(), db, interval)
+	api.StartRaceCalendarScheduler(ctx, db, interval)
 }
 
 func envDuration(key string) time.Duration {
@@ -68,5 +83,3 @@ func envDuration(key string) time.Duration {
 	}
 	return 0
 }
-
-var _ = garmin.NewClient

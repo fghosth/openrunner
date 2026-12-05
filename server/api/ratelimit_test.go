@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +136,71 @@ func TestSetupValidationNotThrottled(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("第 %d 次校验失败应 400，得到 %d", i+1, w.Code)
 		}
+	}
+}
+
+// 桶表不能无界增长（票 04）：伪造 XFF 刷键是免费的，不回收就是可打 OOM。
+func TestRateLimiterSweepsIdleBuckets(t *testing.T) {
+	c := &fakeClock{t: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)}
+	l := newRateLimiter(5, 5)
+	l.now = c.now
+
+	// 造一大批「用了一下就放着」的桶
+	for i := 0; i < sweepThreshold*2; i++ {
+		if _, ok := l.allow("ip-" + strconv.Itoa(i)); !ok {
+			t.Fatalf("首个请求应放行")
+		}
+	}
+	if len(l.buckets) < sweepThreshold {
+		t.Fatalf("前置：桶数应已超过阈值，实际 %d", len(l.buckets))
+	}
+
+	// 闲置超过 TTL 后，任意一次请求都会触发清扫
+	c.advance(bucketIdleTTL + time.Minute)
+	_, _ = l.allow("fresh-ip")
+	if n := len(l.buckets); n > 100 {
+		t.Errorf("闲置桶没被回收，还剩 %d", n)
+	}
+}
+
+// 有欠账的桶**不能**被回收：否则攻击者先把自己打到限流、等 TTL 过去、
+// 换一个伪造 XFF 就拿到新的满桶 —— 清扫反而成了绕过手段。
+func TestRateLimiterKeepsPenalisedBuckets(t *testing.T) {
+	c := &fakeClock{t: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)}
+	l := newRateLimiter(1, 1) // 每分钟 1 次
+	l.now = c.now
+
+	// 把 hater 打空（并让它留在欠账状态）
+	if _, ok := l.allow("hater"); !ok {
+		t.Fatal("首次应放行")
+	}
+	if _, ok := l.allow("hater"); ok {
+		t.Fatal("第二次应被限流")
+	}
+	// 撑过清扫阈值
+	for i := 0; i < sweepThreshold+10; i++ {
+		_, _ = l.allow("noise-" + strconv.Itoa(i))
+	}
+	c.advance(bucketIdleTTL + time.Minute)
+	// 只过 TTL 不够：1 次/分钟 × 11 分钟 = 11 个令牌，早已回满。
+	// 所以这里它的欠账确实已经清了 —— 回收它是正确的。
+	// 换一个真正还没回满的场景来验证：单价 0.001/分钟。
+	l2 := newRateLimiter(0.06, 1) // 每分钟 0.06 次 ≈ 16 分钟回一个
+	l2.now = c.now
+	if _, ok := l2.allow("hater2"); !ok {
+		t.Fatal("首次应放行")
+	}
+	if _, ok := l2.allow("hater2"); ok {
+		t.Fatal("第二次应被限流")
+	}
+	for i := 0; i < sweepThreshold+10; i++ {
+		_, _ = l2.allow("noise2-" + strconv.Itoa(i))
+	}
+	c.advance(bucketIdleTTL + time.Minute)
+	_, _ = l2.allow("fresh2")
+	if b, exists := l2.buckets["hater2"]; !exists {
+		t.Error("还有欠账的桶被回收了：等于给了「等 TTL 换 XFF」的绕过路径")
+	} else if b.tokens >= 1 {
+		t.Log("（该桶已回满，回收也无害）")
 	}
 }

@@ -2,9 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"math"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,5 +427,92 @@ func TestExportImportRoundTripKeepsLaps(t *testing.T) {
 	}
 	if sp.Source != "device" || len(sp.Splits) != 2 || sp.Splits[1].ToM != 4000 {
 		t.Errorf("恢复后分段丢了：source=%q splits=%+v", sp.Source, sp.Splits)
+	}
+}
+
+// 跨度异常的文件必须被导入端点拒绝（票 01）：一个 1KB 的 TCX 只要两个
+// Trackpoint 相差几十年，旧实现会展开 23 亿步 × 8 通道 ≈ 149GB。
+func TestImportRejectsAbsurdTimeSpan(t *testing.T) {
+	h, _ := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	tcx := `<?xml version="1.0"?><TrainingCenterDatabase><Activities><Activity Sport="Running">` +
+		`<Id>2026-01-01T00:00:00Z</Id><Lap><TotalTimeSeconds>3600</TotalTimeSeconds><DistanceMeters>1000</DistanceMeters><Track>` +
+		`<Trackpoint><Time>1900-01-01T00:00:00Z</Time><DistanceMeters>0</DistanceMeters></Trackpoint>` +
+		`<Trackpoint><Time>2026-01-01T00:00:00Z</Time><DistanceMeters>1000</DistanceMeters></Trackpoint>` +
+		`</Track></Lap></Activity></Activities></TrainingCenterDatabase>`
+	w := uploadBytes(t, h, token, "1", "boom.tcx", []byte(tcx))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("126 年跨度的文件应 400，实际 %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "跨度") && !strings.Contains(w.Body.String(), "时间戳") {
+		t.Errorf("错误信息没说清原因：%s", w.Body.String())
+	}
+}
+
+// uploadBytes 用 multipart 上传一段内存内容（uploadFIT 只收文件路径）。
+func uploadBytes(t *testing.T, h http.Handler, token, athleteID, name string, content []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer pw.Close()
+		fw, err := mw.CreateFormFile("file", name)
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if _, err := fw.Write(content); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = mw.Close()
+	}()
+	r, err := http.NewRequest(http.MethodPost, "/api/athletes/"+athleteID+"/activities/import", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// 手工活动新建时就该有 timerSecs，不能等编辑一次才补上（票 07）。
+func TestManualActivityHasTimerSecs(t *testing.T) {
+	h, _ := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	w := do(h, http.MethodPost, "/api/athletes/1/activities", token,
+		`{"date":"2026-03-01","sport":"run","durationSecs":1800,"distanceM":5000}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("建活动 %d %s", w.Code, w.Body.String())
+	}
+	var act struct {
+		DurationSecs int `json:"durationSecs"`
+		TimerSecs    int `json:"timerSecs"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &act); err != nil {
+		t.Fatal(err)
+	}
+	if act.TimerSecs != act.DurationSecs || act.TimerSecs != 1800 {
+		t.Errorf("手工活动 timerSecs 应等于 durationSecs：%+v", act)
+	}
+}
+
+// 编码失败的响应必须是 5xx，不能是「200 + 半截 JSON」（票 06）。
+func TestWriteJSONFailsLoudOnUnencodableBody(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeJSON(rec, http.StatusOK, map[string]float64{"bad": math.Inf(1)})
+	if rec.Code == http.StatusOK {
+		t.Fatalf("不可序列化的响应不该返回 200：%s", rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("错误响应该仍是合法 JSON：%v / %s", err, rec.Body.String())
+	}
+	if body["error"] == "" {
+		t.Error("错误响应缺 message")
 	}
 }

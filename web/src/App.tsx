@@ -13,6 +13,7 @@ import {
   getToken,
   ApiError,
   setToken,
+  setUnauthorizedHandler,
   type Athlete,
   type AuthStatus,
   auth,
@@ -103,6 +104,8 @@ function AppShell() {
     { to: '/ai-analysis', label: t('navAiAnalysis'), icon: 'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z' },
   ]
   const [phase, setPhase] = useState<Phase>('loading')
+  // 会话过期提示：由任意请求的 401 触发（见 api.ts setUnauthorizedHandler）
+  const [sessionExpired, setSessionExpired] = useState(false)
   const [athleteList, setAthleteList] = useState<Athlete[]>([])
   const [error, setError] = useState<string | null>(null)
 
@@ -114,6 +117,16 @@ function AppShell() {
       if (list[0]) writeActiveAthlete(list[0].id)
     }
     return list
+  }, [])
+
+  // 任意请求 401 → 回登录页。比「每个页面自己处理」可靠：
+  // 忘一处就会留下一块永远显示「登录已过期」的死界面。
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setSessionExpired(true)
+      setPhase('login')
+    })
+    return () => setUnauthorizedHandler(null)
   }, [])
 
   useEffect(() => {
@@ -143,6 +156,7 @@ function AppShell() {
   }, [refreshAthletes])
 
   function handleAuthSuccess() {
+    setSessionExpired(false)
     refreshAthletes()
       .then(() => setPhase('ready'))
       .catch(() => setPhase('ready'))
@@ -171,6 +185,7 @@ function AppShell() {
       <CredentialForm
         title="Openrunner 登录"
         submitLabel="登录"
+        notice={sessionExpired ? '登录已过期，请重新登录' : undefined}
         submit={async (u, p) => {
           const { token } = await auth.login(u, p)
           setToken(token)
