@@ -194,6 +194,7 @@ make e2e
 |---|---|---|
 | `OPENRUNNER_DB_DSN` | 未设 | **一旦非空即改用 MySQL**；保持 SQLite 必须让它不存在，不能填 `sqlite:` 前缀的值 |
 | `OPENRUNNER_SYNC_INTERVAL` | `6h` | 云同步尝试间隔，Go duration 格式（`30m` / `24h`）|
+| `OPENRUNNER_GARMIN_STRICT_TLS` | 未设 | 设 `1` 时对 garmin.cn 强制 TLS 证书校验；默认放宽并在日志中说明（见 `core/garmin`）|
 | `TZ` | 容器内 `Asia/Shanghai` | 日粒度统计按本地时区切日；容器不设则按 UTC，「今天」错位 8 小时 |
 
 > `OPENRUNNER_TEST_MYSQL_DSN` 仅用于 MySQL 集成测试，部署时无需关心。
@@ -233,6 +234,7 @@ Docker compose 同理，在 `docker/docker-compose.yml` 的 environment 里设�
 
 ## 文档
 
+- **使用手册（面向使用者，逐页截图讲解）**：[`docs/manual/`](docs/manual/README.md)
 - 词汇表 `CONTEXT.md`；架构决策 `docs/adr/`；算法规格 `docs/goldencheetah-integration/`；平台接入 `docs/platforms.md`
 - 算法与术语手册（指标含义、公式、论文出处）：`docs/ALGORITHMS.md`
 - 工程日志与踩坑记录：`docs/DEVLOG.md`
