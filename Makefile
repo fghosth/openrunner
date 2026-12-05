@@ -8,6 +8,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 ui-dist:
 	cd web && npm ci --silent && npm run build
 	rm -rf server/web/dist/assets && cp -r web/dist/. server/web/dist/
+	# 记下这次构建对应的前端源码指纹，供 check-ui-fresh 判断产物是否过期。
+	# 用内容指纹而不是 mtime：git 操作会重写时间戳，mtime 判据会在切分支后误报。
+	./scripts/check-ui-fresh.sh --stamp || true
 
 # 单二进制构建（默认 SQLite，纯 Go 驱动无 cgo）
 # 构建后核验产物链路（dist 自洽 + 二进制含同名资产 + 与 UI 构建一致），拦住白屏三形态
