@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import VersionLabel from './VersionLabel'
 
 type Props = {
   submit: (username: string, password: string) => Promise<void>
@@ -80,6 +81,11 @@ export default function CredentialForm({ submit, title, submitLabel, notice }: P
         >
           {busy ? '处理中…' : submitLabel}
         </button>
+        {/* 登录页也放一份：报障时第一个问题就是「你是什么版本」，
+            而未登录的人进不去设置页，没地方看。 */}
+        <div className="mt-4 text-center">
+          <VersionLabel />
+        </div>
       </form>
     </div>
   )

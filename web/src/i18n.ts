@@ -721,6 +721,7 @@ const zh = {
     matchesPlanned: '这是计划课，没有真实跑过的路线可对比。',
     matchesColRank: '名次',
     matchesColDelta: '与最快差',
+    versionTitle: '服务版本（构建时注入）',
 } as const
 
 export type TKey = keyof typeof zh
@@ -1412,6 +1413,7 @@ const en: Record<TKey, string> = {
     matchesPlanned: 'This is a planned session; there is no actual route to compare against.',
     matchesColRank: '#',
     matchesColDelta: 'vs best',
+    versionTitle: 'Server version (injected at build time)',
 }
 
 const dict: Record<Locale, Record<TKey, string>> = { zh, en }

@@ -554,3 +554,15 @@ test('会话过期（401）：任意请求 401 后自动回登录页并给提示
   await expect(page.getByText('登录已过期')).toBeVisible()
   assertClean()
 })
+
+test('侧边栏显示服务版本号', async ({ page }) => {
+  const assertClean = watch(page)
+  await authedPage(page)
+  await offline(page)
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('活动').first()).toBeVisible({ timeout: 8000 })
+  // 版本号来自 /health（构建时 -ldflags 注入），形如 v0.4.1 或 v0.4.1-3-gabcdef
+  const label = page.locator('span[title]').filter({ hasText: /^v\d+\.\d+\.\d+/ })
+  await expect(label.first()).toBeVisible({ timeout: 8000 })
+  assertClean()
+})
