@@ -198,3 +198,27 @@ func TestTokenExpiryParse(t *testing.T) {
 		}
 	})
 }
+
+// 国行客户端必须对「不校验证书」这件事可见（票 09），并且可被强制校验。
+func TestNewClientForRegionStrictness(t *testing.T) {
+	insecure := NewClientForRegion("cn", "")
+	tr, _ := insecure.http.Transport.(*http.Transport)
+	if tr == nil || tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatalf("默认国行客户端确实跳过校验（这是既有取舍），实际 %+v", insecure.http.Transport)
+	}
+
+	strict := NewClientForRegionStrict("cn", "", true)
+	if strict.http.Transport != nil {
+		if st, ok := strict.http.Transport.(*http.Transport); ok && st.TLSClientConfig != nil &&
+			st.TLSClientConfig.InsecureSkipVerify {
+			t.Error("strict=true 时不该再跳过证书校验")
+		}
+	}
+
+	// 国际域一律严格：不该出现 InsecureSkipVerify
+	global := NewClientForRegion("global", "key")
+	if tr, ok := global.http.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil &&
+		tr.TLSClientConfig.InsecureSkipVerify {
+		t.Error("国际域不该跳过证书校验")
+	}
+}

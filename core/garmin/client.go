@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -113,16 +114,31 @@ func NewClient(baseURL, apiKey string) *Client {
 	}
 }
 
-// NewClientForRegion 按区域创建客户端。
-// garmin.cn 的证书链不规范（garth 官方示例同样 ssl_verify=False），
-// 该域需跳过证书校验；国际域保持严格校验。
+// NewClientForRegion 按区域创建客户端（国行默认跳过证书校验，见下）。
 func NewClientForRegion(region, apiKey string) *Client {
+	return NewClientForRegionStrict(region, apiKey, false)
+}
+
+// NewClientForRegionStrict 按区域创建客户端；strict 让国行连接也校验证书。
+//
+// **国行为什么默认跳过校验**：connectapi.garmin.cn 的证书链不规范
+// （garth 官方示例同样 ssl_verify=False），改严格会让所有国行用户同步失败，
+// 而那个证书问题不是用户能修的。这是产品取舍，不是疏忽。
+//
+// 但它必须**可见**：这条连接上跑的是 Personal API Key / OAuth2 token ——
+// 路径上的中间人既能拿到凭证，也能塞回任意 FIT 文件。所以：
+//   - 建客户端时打一条明确日志（每次同步都会刷到，删不掉）；
+//   - 想严格校验的人可以开 OPENRUNNER_GARMIN_STRICT_TLS=1（见 api 层）。
+func NewClientForRegionStrict(region, apiKey string, strict bool) *Client {
 	c := NewClient(BaseURLForRegion(region), apiKey)
-	if strings.EqualFold(region, "cn") {
+	if strings.EqualFold(region, "cn") && !strict {
+		log.Printf("警告：连接 Garmin 国行（connectapi.garmin.cn）**不校验证书**" +
+			"（该域证书链不规范）。凭证与 FIT 下载内容对中间人可见；" +
+			"若能接受证书问题，可用 OPENRUNNER_GARMIN_STRICT_TLS=1 强制校验。")
 		c.http = &http.Client{
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 仅 garmin.cn，证书链不规范
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 仅 garmin.cn，证书链不规范；已打日志提示
 			},
 		}
 	}

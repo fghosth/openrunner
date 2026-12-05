@@ -4,10 +4,12 @@ type Props = {
   submit: (username: string, password: string) => Promise<void>
   title: string
   submitLabel: string
+  /** 非错误态的提示（如「登录已过期，请重新登录」）。 */
+  notice?: string
 }
 
 /** 首次设置与管理员登录共用的账密表单（票 02）。 */
-export default function CredentialForm({ submit, title, submitLabel }: Props) {
+export default function CredentialForm({ submit, title, submitLabel, notice }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -33,6 +35,11 @@ export default function CredentialForm({ submit, title, submitLabel }: Props) {
         className="w-full max-w-sm rounded-lg border border-border bg-card p-6"
       >
         <h1 className="mb-6 text-center text-xl font-semibold">{title}</h1>
+        {notice && (
+          <p className="mb-4 rounded border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">
+            {notice}
+          </p>
+        )}
 
         <label className="mb-1 block text-sm text-muted-foreground" htmlFor="username">
           用户名

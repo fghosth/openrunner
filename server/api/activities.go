@@ -178,6 +178,10 @@ func handleActivityCreate(db *gorm.DB) http.HandlerFunc {
 			Sport:     core.Sport(body.Sport),
 			StartTime: start,
 			Duration:  time.Duration(body.DurationSecs) * time.Second,
+			// 手工活动没有停表概念，两口径一致（与 store.UpdateManualActivity 同规则）。
+			// 漏了这一行会让新建的活动 timer_secs=0、编辑一次才变成 N，
+			// 导出文件里也带着 0 —— 对外输出自相矛盾。
+			TimerSecs: body.DurationSecs,
 			Distance:  body.DistanceM,
 			IsPlanned: body.IsPlanned,
 			AvgHr:     body.AvgHr,

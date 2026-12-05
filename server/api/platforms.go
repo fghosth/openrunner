@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fghosth/openrunner/core"
@@ -197,6 +200,18 @@ func handlePlatformDelete(db *gorm.DB) http.HandlerFunc {
 	}
 }
 
+// syncStatusBusy 表示同一平台已有一次同步在跑。
+//
+// 为什么需要互斥：cron（每 6h）与手动按钮可以同时打同一个平台 ——
+// 会重复下载同一批活动（Garmin 有速率限制），而且两个 importOne 的
+// FindActivityByHash 都查不到 → 都去插入 → 唯一索引让其中一个报错，
+// 用户看到「失败 N」，其实那批活动已经导入了（假失败）。
+const syncStatusBusy = "busy"
+
+// platformSyncInFlight 是「哪些 (athlete, platform) 正在同步」。
+// 用 sync.Map 而不是普通 map：读多写少、键是字符串，不值得自己加锁。
+var platformSyncInFlight sync.Map
+
 // syncResult 同步结果（票 15：状态反馈）。
 type syncResult struct {
 	Imported int    `json:"imported"`
@@ -224,8 +239,12 @@ func handlePlatformSync(db *gorm.DB) http.HandlerFunc {
 		full := r.URL.Query().Get("full") == "1"
 		res := runPlatformSync(db, uint(athleteID), platform, full)
 		code := http.StatusOK
-		if res.Status == "error" {
+		switch res.Status {
+		case "error":
 			code = http.StatusBadGateway
+		case syncStatusBusy:
+			// 不是故障，是「请你等一下」——用 409 与真正的上游错误区分开。
+			code = http.StatusConflict
 		}
 		writeJSON(w, code, res)
 	}
@@ -241,6 +260,13 @@ func TriggerPlatformSync(db *gorm.DB, athleteID uint, platform string) syncResul
 // 流程：解密凭证 → 换 token → 拉增量列表（since=游标或 30 天前）→
 // 逐个下载 ZIP→FIT → 复用 importOne 解析入库（content_hash 去重）→ 更新游标。
 func runPlatformSync(db *gorm.DB, athleteID uint, platform string, full bool) syncResult {
+	key := strconv.FormatUint(uint64(athleteID), 10) + "/" + platform
+	if _, loaded := platformSyncInFlight.LoadOrStore(key, struct{}{}); loaded {
+		return syncResult{Status: syncStatusBusy, Message: "该平台正在同步中，请稍后再试"}
+	}
+	// defer 覆盖所有返回路径（含 panic）：漏释放等于把该平台永久锁死。
+	defer platformSyncInFlight.Delete(key)
+
 	run := store.SyncRunModel{
 		AthleteID: athleteID, Platform: platform,
 		StartedAt: time.Now().Unix(), Status: "running",
@@ -412,7 +438,7 @@ func syncOnePlatform(ctx context.Context, db *gorm.DB, athleteID uint, conn *sto
 //   - region=cn + oauth1   ：OAuth1 token/secret → 换 24h OAuth2 → connectapi.garmin.cn
 //     （Garmin 中国站 Personal API 未开通，走网页会话等价路径，见 DEVLOG 票 15）
 func syncGarmin(ctx context.Context, db *gorm.DB, athleteID uint, conn *store.PlatformConnectionModel, credential string, since time.Time) syncResult {
-	c := garmin.NewClientForRegion(conn.Region, "")
+	c := garmin.NewClientForRegionStrict(conn.Region, "", garminStrictTLS())
 	if garminBaseURL != "" { // 测试注入：指向 httptest，不跳过 TLS 校验
 		c = garmin.NewClient(garminBaseURL, "")
 	}
@@ -537,4 +563,13 @@ func cleanCredentialValue(v string) string {
 	v = strings.TrimPrefix(v, "Bearer ")
 	v = strings.TrimPrefix(v, "Basic ")
 	return strings.TrimSpace(v)
+}
+
+// garminStrictTLS 报告是否要求国行连接也校验证书。
+//
+// 默认关闭（见 core/garmin.NewClientForRegionStrict 的取舍说明）；
+// OPENRUNNER_GARMIN_STRICT_TLS=1 打开，给已经把 garmin.cn 证书问题处理掉的人。
+func garminStrictTLS() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("OPENRUNNER_GARMIN_STRICT_TLS")))
+	return v == "1" || v == "true" || v == "yes"
 }

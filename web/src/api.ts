@@ -22,6 +22,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 会话过期回调：任意请求收到 401 都会调它。
+ *
+ * 为什么需要：token 有效期 7 天。开着的标签页跨过 7 天后，每个页面都只会
+ * 在原地显示「登录已过期」，而**没有入口回到登录表单** —— 用户只能手动刷新。
+ * App 用这个回调把应用切回登录态。
+ */
+let unauthorizedHandler: (() => void) | null = null
+
+/** 注册/注销会话过期回调（App 挂载时注册）。 */
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn
+}
+
 async function authedFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const token = getToken()
@@ -30,6 +44,7 @@ async function authedFetch<T>(path: string, init: RequestInit = {}): Promise<T> 
   const res = await fetch(path, { ...init, headers })
   if (res.status === 401) {
     clearToken()
+    unauthorizedHandler?.()
     throw new ApiError(401, '登录已过期')
   }
   if (!res.ok) {

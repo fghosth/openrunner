@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -126,13 +127,15 @@ func handleAthleteDelete(db *gorm.DB) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "非法 id")
 			return
 		}
-		res := db.Delete(&store.AthleteModel{}, id)
-		if res.Error != nil {
-			writeError(w, http.StatusInternalServerError, "删除失败")
+		// 级联删除：八张表 + 活动三张子表。只删 athletes 一行会留下永久孤儿
+		// （包括 platform_connections 里的加密凭证），见 store.DeleteAthleteCascade。
+		err = store.DeleteAthleteCascade(db, uint(id))
+		if errors.Is(err, store.ErrAthleteNotFound) {
+			writeError(w, http.StatusNotFound, "Athlete 不存在")
 			return
 		}
-		if res.RowsAffected == 0 {
-			writeError(w, http.StatusNotFound, "Athlete 不存在")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "删除失败")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

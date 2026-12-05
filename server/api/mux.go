@@ -6,6 +6,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 
 	"gorm.io/gorm"
@@ -115,10 +116,27 @@ func Health(db *gorm.DB, version string) http.HandlerFunc {
 	}
 }
 
+// writeJSON 先序列化到内存再写，**不**先写状态头。
+//
+// 为什么：json.Encoder 遇到 NaN/±Inf 会在「200 已经发出之后」失败，
+// 客户端拿到「成功 + 半截 JSON」，而错误被吞掉、日志里什么都没有 ——
+// 排查这种偶发问题是最贵的。先 marshal 的话失败发生在写头之前，
+// 还能诚实地回 500。
+//
+// 代价是响应体多驻留一份内存；本服务的响应都是单档案量级（最大的是
+// /export，它走自己的流式写出，不经过这里）。
 func writeJSON(w http.ResponseWriter, code int, body any) {
+	buf, err := json.Marshal(body)
+	if err != nil {
+		log.Printf("序列化响应失败（%T）: %v", body, err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"服务器内部错误（响应序列化失败）"}` + "\n"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(append(buf, '\n'))
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {

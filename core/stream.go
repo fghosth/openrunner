@@ -2,6 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
 	"time"
 )
 
@@ -46,23 +49,49 @@ type Sample struct {
 	Longitude float64
 }
 
+// 每次归一化最多展开的步数。
+//
+// 为什么需要这个上限：steps 直接决定 8 个通道各 make([]float64, steps)，
+// 而 steps 由「首末采样点的时间跨度」决定，**与采样点个数无关**。
+// 一个 1KB 的文件只要塞两个相隔几十年的 Trackpoint，就能让 steps 变成
+// 十亿量级（实测 74 年跨度 → 23.3 亿步 → 8×8B ≈ 149GB），
+// 后面还要把它序列化成 150GB 的 JSON 写进库里。
+// 这不是假想：GPS 时间回绕、设备时钟错乱都会产生这种文件。
+//
+// 7 天是按「真实的单场活动」定的上限（1 秒采样 = 604800 点 × 8 通道 ≈ 39MB），
+// 连多日超马都装得下；再长就不是一次活动，而是文件本身坏了。
+const maxStreamSteps = 7 * 24 * 3600
+
+// ErrStreamSpanTooLong 表示采样点覆盖的跨度大到展开会吃掉巨量内存。
+// 上层（导入端点）会把它当成「这个文件不可用」报给用户，而不是硬算。
+var ErrStreamSpanTooLong = errors.New("采样点时间跨度异常（首末相差过大，疑似时间戳损坏）")
+
 // NormalizeStream 把乱序、含空洞的样本归一化为等间隔 Stream：
 // 按时间排序后，以 interval 秒为步长从首点到末点展开，缺失秒填 0。
-func NormalizeStream(intervalSecs int, samples []Sample) Stream {
-	if len(samples) == 0 {
-		return Stream{RecIntervalSecs: intervalSecs}
+//
+// 返回错误有两种：interval 非法，或时间跨度过大（见 maxStreamSteps）。
+// 宁可让这次导入失败，也不展开一个会把进程打爆的数组。
+func NormalizeStream(intervalSecs int, samples []Sample) (Stream, error) {
+	if intervalSecs <= 0 {
+		return Stream{}, fmt.Errorf("采样间隔非法: %d", intervalSecs)
 	}
+	if len(samples) == 0 {
+		return Stream{RecIntervalSecs: intervalSecs}, nil
+	}
+	// 稳定排序而不是插入排序：插入排序对近序数据是 O(n)，但一个时间戳
+	// 完全逆序的文件（设备时钟回拨、导出工具拼错）会退化成 O(n²)——
+	// 10 万条记录就是 1e10 次比较，等于一次挂死。sort.SliceStable 是 O(n log n)，
+	// 且同样保留「同一时刻取先出现者」的语义。
 	sorted := make([]Sample, len(samples))
 	copy(sorted, samples)
-	// 插入排序足够：FIT 记录近序，乱序仅局部
-	for i := 1; i < len(sorted); i++ {
-		for j := i; j > 0 && sorted[j].T.Before(sorted[j-1].T); j-- {
-			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
-		}
-	}
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].T.Before(sorted[j].T) })
 
 	first, last := sorted[0].T, sorted[len(sorted)-1].T
 	steps := int(last.Sub(first).Seconds()/float64(intervalSecs)) + 1
+	if steps > maxStreamSteps {
+		return Stream{}, fmt.Errorf("%w：%d 个采样点覆盖了 %d 秒，展开后为 %d 步（上限 %d）",
+			ErrStreamSpanTooLong, len(sorted), int(last.Sub(first).Seconds()), steps, maxStreamSteps)
+	}
 	byIndex := make(map[int]Sample, len(sorted))
 	for _, s := range sorted {
 		idx := int(s.T.Sub(first).Seconds() / float64(intervalSecs))
@@ -96,7 +125,7 @@ func NormalizeStream(intervalSecs int, samples []Sample) Stream {
 		out.Latitude[i] = s.Latitude
 		out.Longitude[i] = s.Longitude
 	}
-	return out
+	return out, nil
 }
 
 // Marshal 序列化为 JSON BLOB（存储形态见 ADR/票 12 决策）。

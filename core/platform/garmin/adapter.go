@@ -66,7 +66,7 @@ func (p Provider) client(ctx context.Context, cred platform.Credential) (*garmin
 		}
 		return c, token, nil
 	}
-	c := garmin.NewClientForRegion(region, apiKey)
+	c := garmin.NewClientForRegionStrict(region, apiKey, false)
 	token, err := exchangeToken(ctx, c, cred)
 	if err != nil {
 		return nil, "", err
