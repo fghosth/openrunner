@@ -950,7 +950,7 @@ export type MatchRowT = {
   deltaVsBestSecs: number; isThisOne: boolean
 }
 export type MatchesPayloadT =
-  | { matched: false; reason: 'no-gps' | 'no-match' }
+  | { matched: false; reason: 'no-gps' | 'no-match' | 'planned' }
   | {
       matched: true; count: number; rank: number
       best: MatchRowT; matches: MatchRowT[]

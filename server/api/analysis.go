@@ -195,6 +195,13 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, "活动不存在")
 			return
 		}
+		// 计划课不参与对比：它不是真实跑过的路线，混进来会让「跑过 N 次」虚报。
+		// 必须在取指纹之前返回，否则下面按 is_planned=false 过滤时本场缺席、
+		// 名次会算成 0（UI 显示「第 0 名」）。
+		if target.IsPlanned {
+			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "planned"})
+			return
+		}
 		mine := fingerprint(target)
 		if !mine.Valid() {
 			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "no-gps"})
@@ -248,6 +255,12 @@ func handleActivityMatches(db *gorm.DB) http.HandlerFunc {
 				rank = i + 1
 				break
 			}
+		}
+		// 兜底：本场没进列表（时长为 0 之类）就当没匹配上，
+		// 绝不下发 rank=0 —— UI 会渲染成「第 0 名」。
+		if rank == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"matched": false, "reason": "no-match"})
+			return
 		}
 		best := items[0]
 		for i := range items {

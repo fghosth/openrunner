@@ -61,6 +61,23 @@ export function formatPace(secsPerKm: number, unit: Unit): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+/** 时长（秒）→ mm:ss / h:mm:ss。**
+ *
+ * 与 formatPace 不是一回事：配速要按单位换算（/km ↔ /mi），**时长不换算**。
+ * 拿 formatPace 显示「本段用时」在英制下会凭空多出 60.9%（300s 显示成 8:03），
+ * 这是真实发生过的错法，所以单独一个函数，名字也不带 pace。
+ */
+export function formatDuration(secs: number): string {
+  if (!secs || !Number.isFinite(secs) || secs <= 0) return '—'
+  const total = Math.round(secs)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${ss}`
+  return `${m}:${ss}`
+}
+
 export function paceUnit(unit: Unit): string {
   return unit === 'imperial' ? '/mi' : '/km'
 }

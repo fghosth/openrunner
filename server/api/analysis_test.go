@@ -320,3 +320,42 @@ func TestActivityMatches(t *testing.T) {
 		t.Errorf("孤立路线应报 no-match，实际 %+v", none)
 	}
 }
+
+// 计划课不当对比基准：它不是真实跑过的路线。曾经的 bug 是拿它自己按
+// is_planned=false 过滤后缺席，名次算成 0，UI 显示「本场第 0 名」。
+func TestMatchesRejectsPlannedTarget(t *testing.T) {
+	h, db := newTestServer(t)
+	token := setupAdmin(t, h)
+	createAthlete(t, h, token)
+	base := time.Date(2026, 3, 1, 8, 0, 0, 0, time.Local)
+	mk := func(planned bool) uint {
+		act := core.Activity{Sport: core.SportRun, StartTime: base, Duration: 1000 * time.Second,
+			TimerSecs: 1000, Distance: 3000, IsPlanned: planned}
+		st := core.Stream{RecIntervalSecs: 1}
+		for i := 0; i < 300; i++ {
+			st.Latitude = append(st.Latitude, 31.2+float64(i)*1e-5)
+			st.Longitude = append(st.Longitude, 121.5)
+			st.DistanceM = append(st.DistanceM, float64(i)*10)
+		}
+		id, err := store.CreateActivityWithStream(db.Gorm(), 1, act, st, "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	mk(false)
+	mk(false)
+	planned := mk(true)
+
+	w := do(h, http.MethodGet, "/api/athletes/1/activities/"+strconv.Itoa(int(planned))+"/matches", token, "")
+	var out struct {
+		Matched bool   `json:"matched"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Matched || out.Reason != "planned" {
+		t.Errorf("计划课应返回 matched=false/planned，实际 %+v", out)
+	}
+}

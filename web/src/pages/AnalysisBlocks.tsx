@@ -14,7 +14,7 @@ import {
   type PBPayloadT,
   type SplitsPayloadT,
 } from '../api'
-import { formatPace, paceUnit, useUnit } from '../units'
+import { formatDuration, formatPace, paceUnit, useUnit } from '../units'
 import { readActiveAthlete } from '../athlete'
 import { useLocale } from '../i18n'
 import { joinRefs, useNarrowWidth } from '../useNarrow'
@@ -49,6 +49,13 @@ export function GapBlock({ activityId }: { activityId: number }) {
   const chart = useRef<echarts.ECharts | null>(null)
   const [narrow, attach] = useNarrowWidth(640, () => chart.current?.resize())
   const setRef = useMemo(() => joinRefs<HTMLDivElement>(chartRef, attach), [attach])
+
+  // 卸载时销毁实例：ECharts 会在 window 上挂 resize 监听，
+  // 不 dispose 的话每次进出详情页都留一份（Trends/ActivityDetail 已经这么做了）。
+  useEffect(() => () => {
+    chart.current?.dispose()
+    chart.current = null
+  }, [])
 
   useEffect(() => {
     const athleteId = readActiveAthlete()
@@ -130,6 +137,11 @@ export function EffortsBlock({ activityId }: { activityId: number }) {
   const chart = useRef<echarts.ECharts | null>(null)
   const [narrow, attach] = useNarrowWidth(640, () => chart.current?.resize())
   const setRef = useMemo(() => joinRefs<HTMLDivElement>(chartRef, attach), [attach])
+
+  useEffect(() => () => {
+    chart.current?.dispose()
+    chart.current = null
+  }, [])
 
   useEffect(() => {
     const athleteId = readActiveAthlete()
@@ -246,7 +258,7 @@ export function SplitsBlock({ activityId }: { activityId: number }) {
               <td className={`py-1 font-mono ${Math.abs(s.paceSecsPerKm - fastest) < 0.5 ? 'text-accent' : ''}`}>
                 {formatPace(s.paceSecsPerKm, unit)}
               </td>
-              <td className="py-1 font-mono text-muted-foreground">{formatPace(s.secs, unit)}</td>
+              <td className="py-1 font-mono text-muted-foreground">{formatDuration(s.secs)}</td>
               <td className="py-1 font-mono text-muted-foreground">{s.elevationM ? `${s.elevationM.toFixed(0)} m` : ''}</td>
             </tr>
           ))}
@@ -273,7 +285,9 @@ export function MatchesBlock({ activityId }: { activityId: number }) {
     // 没匹配上是正常结果，不是错误：如实说明原因，不给空表
     return (
       <AnalysisCard title={t('matchesTitle')}>
-        <p className="text-xs text-muted-foreground">{t(data.reason === 'no-gps' ? 'matchesNoGps' : 'matchesNoMatch')}</p>
+        <p className="text-xs text-muted-foreground">
+          {t(data.reason === 'no-gps' ? 'matchesNoGps' : data.reason === 'planned' ? 'matchesPlanned' : 'matchesNoMatch')}
+        </p>
       </AnalysisCard>
     )
   }
@@ -352,7 +366,7 @@ export default function BestEffortsPage() {
                   <td className="py-1">{r.labelKey ? t(r.labelKey as never) : r.label}</td>
                   <td className="py-1 font-mono">{formatPace(r.paceSecsPerKm, unit)}</td>
                   <td className="py-1 font-mono text-muted-foreground">
-                    {r.kind === 'distance' ? formatPace(r.seconds, unit) : `${((r.bestDistanceM ?? 0) / 1000).toFixed(2)} km`}
+                    {r.kind === 'distance' ? formatDuration(r.seconds) : `${((r.bestDistanceM ?? 0) / 1000).toFixed(2)} km`}
                   </td>
                   <td className="py-1">
                     <Link className="text-accent hover:underline" to={`/activities/${r.activityId}`}>

@@ -718,6 +718,7 @@ const zh = {
     matchesBest: '最快 {pace}（{date}）',
     matchesNoGps: '这场没有 GPS 轨迹，无法匹配路线。',
     matchesNoMatch: '这条路线目前只有这一次记录。',
+    matchesPlanned: '这是计划课，没有真实跑过的路线可对比。',
     matchesColRank: '名次',
     matchesColDelta: '与最快差',
 } as const
@@ -1408,6 +1409,7 @@ const en: Record<TKey, string> = {
     matchesBest: 'Fastest {pace} ({date})',
     matchesNoGps: 'This activity has no GPS track, so routes cannot be matched.',
     matchesNoMatch: 'This is the only recorded run of this route so far.',
+    matchesPlanned: 'This is a planned session; there is no actual route to compare against.',
     matchesColRank: '#',
     matchesColDelta: 'vs best',
 }

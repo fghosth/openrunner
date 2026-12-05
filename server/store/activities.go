@@ -216,6 +216,10 @@ func DeleteActivity(db *gorm.DB, athleteID, id uint) error {
 		if err := tx.Where("activity_id = ?", id).Delete(&ActivityStreamModel{}).Error; err != nil {
 			return err
 		}
+		// 分段表也要清：没有外键约束，漏掉就是永久孤儿行
+		if err := tx.Where("activity_id = ?", id).Delete(&ActivityLapModel{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("activity_id = ?", id).Delete(&ActivityMetricsModel{}).Error
 	})
 }

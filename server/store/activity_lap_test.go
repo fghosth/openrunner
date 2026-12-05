@@ -105,3 +105,27 @@ func lapTestStream() (core.Stream, core.Activity) {
 	}
 	return st, act
 }
+
+// 删活动必须连带删分段：activity_laps 没有外键约束，漏掉就是永久孤儿行。
+func TestDeleteActivityRemovesLaps(t *testing.T) {
+	db := openTestDB(t).Gorm()
+	stream, act := lapTestStream()
+	act.Laps = []core.Lap{{DistanceM: 1000, Secs: 300}, {DistanceM: 1000, Secs: 310}}
+	id, err := CreateActivityWithStream(db, 1, act, stream, "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if laps, _ := GetActivityLaps(db, id); len(laps) != 2 {
+		t.Fatalf("前置：应有 2 段，实际 %d", len(laps))
+	}
+	if err := DeleteActivity(db, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := db.Model(&ActivityLapModel{}).Where("activity_id = ?", id).Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("删活动后分段应清空，实际剩 %d 行孤儿", n)
+	}
+}
