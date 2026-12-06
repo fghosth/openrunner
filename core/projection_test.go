@@ -113,6 +113,21 @@ func TestProjectRaceTimes(t *testing.T) {
 		}
 	})
 
+	t.Run("跑过全马时全马不再算外推", func(t *testing.T) {
+		// 有全马成绩 → 全马是直接证据，不该被「相对基准外推 >3 倍」的绝对上限
+		// 判成外推（基准是等价 10K，全马天然 4.22 倍）。
+		got := ProjectRaceTimes(10000, 3000, targets, 1.10, 42195)
+		if !got[3].Reliable {
+			t.Fatalf("用户跑过全马，全马预测应判可信，note=%q", got[3].Note)
+		}
+		if got[3].Note != "" {
+			t.Fatalf("判可信时不该给警告，得到 %q", got[3].Note)
+		}
+		// 上限本身还在：没跑过全马时依旧否决。
+		if p := ProjectRaceTimes(10000, 3000, targets, 1.10, 21097.5); p[3].Reliable {
+			t.Fatal("只跑过半马时，全马仍应判不可信")
+		}
+	})
 	t.Run("基准非法返回空", func(t *testing.T) {
 		if got := ProjectRaceTimes(0, 3000, targets, 1.06, 0); len(got) != 0 {
 			t.Fatal("基准距离为 0 应返回空")

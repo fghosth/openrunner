@@ -15,15 +15,18 @@ cd "$repo"
 PORT=${PORT:-18090}
 DEMO_DIR=${DEMO_DIR:-/tmp/openrunner-demo}
 YEARS=${YEARS:-8}
+# 「今天」必须钉死：不传的话生成器取真实当天，演示库会随日期漂移，
+# 同一 --seed 也复现不出同一批截图。刷手册时把这一天往前推即可。
+TODAY=${TODAY:-2026-12-05}
 ACTIVITY=${ACTIVITY:-}
 BASE_URL="http://127.0.0.1:${PORT}"
 
 command -v sqlite3 >/dev/null || { echo "需要 sqlite3（挑详情页样本用）"; exit 1; }
 [ -x dist/openrunner ] || { echo "先 make build"; exit 1; }
 
-echo "→ 生成演示库（${YEARS} 年）"
+echo "→ 生成演示库（${YEARS} 年，今天固定 ${TODAY}）"
 rm -rf "$DEMO_DIR"
-(cd server && go run ./cmd/openrunner-demo --data "$DEMO_DIR" --years "$YEARS" \
+(cd server && go run ./cmd/openrunner-demo --data "$DEMO_DIR" --years "$YEARS" --today "$TODAY" \
   --copy-races "$repo/data/openrunner.db" 2>/dev/null) > /tmp/manual-shots-token.txt
 TOKEN=$(sed -n 's/^TOKEN=//p' /tmp/manual-shots-token.txt | tail -1)
 [ -n "$TOKEN" ] || { echo "没拿到 token"; cat /tmp/manual-shots-token.txt; exit 1; }

@@ -175,7 +175,10 @@ func ProjectRaceTimes(
 				reliable = false
 			}
 		}
-		if ratio > 3 {
+		// 这条绝对上限只在**没跑过**该距离时生效。基准是等价 10K，全马天然就是
+		// 4.22 倍，不加条件会把"用户真有全马成绩"这条直接证据也判成外推，页面上
+		// 就会出现「外推距离远超你的已知成绩」这种自相矛盾的警告。
+		if ratio > 3 && (maxKnownDistM <= 0 || tg.DistanceM > maxKnownDistM) {
 			reliable = false
 		}
 		tooFar := !reliable

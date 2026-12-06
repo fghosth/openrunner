@@ -7,7 +7,8 @@
 //
 // 所以这里生成的不是"随机数"，而是一份**有训练结构**的假档案：
 // 逐年演进的阈值配速/最大心率/周跑量（新手→进阶）、周期化周计划（间歇/节奏/
-// 长距离/恢复）、减量周、跨省出差周、设备圈、心率漂移、起伏路线（喂 GAP）。
+// 长距离/恢复）、减量周、跨省出差周、设备圈、心率漂移、起伏路线（喂 GAP）、
+// 后几年每年一场全马比赛日（42.195km + 5km 自动圈，赛前 5 周长距离拉到 30km+）。
 // 同一 --seed 产出完全相同的库，截图可复现。
 //
 // 默认跨 8 个自然年，这同时是**多年数据的界面回归**：年份筛选、全部年份热力图、
@@ -54,6 +55,9 @@ type yearProfile struct {
 	cp        float64 // 临界功率 W
 	vol       float64 // 周跑量系数
 	runs      int     // 每周几次课
+	// marathon：这一年是否跑了全马。练够几年才第一次上全马才像真人，
+	// 而且有了全马成绩，预测才是"有依据"而不是外推 —— 两种形态演示库都要能拍到。
+	marathon bool
 }
 
 // seg 一堂课里的一段：占整课的时间比例 + 相对阈值的配速偏移（负=更快）。
@@ -101,6 +105,7 @@ const (
 	sTempo sessionKind = "tempo"
 	sInt   sessionKind = "intervals"
 	sRec   sessionKind = "recovery"
+	sRace  sessionKind = "race"
 )
 
 // sessionPlan 各课型的配速结构，相对该年阈值配速的秒数偏移。
@@ -111,6 +116,8 @@ var sessionPlan = map[sessionKind][]seg{
 	sLong:  {{0.15, 50}, {0.70, 58}, {0.15, 40}},
 	sTempo: {{0.25, 55}, {0.50, -12}, {0.25, 50}},
 	sInt:   {{0.25, 60}, {0.12, -55}, {0.11, 45}, {0.12, -55}, {0.11, 45}, {0.12, -50}, {0.17, 55}},
+	// 全马比赛日：比阈值慢 28-34s/km，最后 10% 掉速到 +62s —— "撞墙"的形状。
+	sRace: {{0.06, 40}, {0.54, 28}, {0.30, 34}, {0.10, 62}},
 }
 
 func main() {
@@ -202,6 +209,7 @@ func buildYearProfiles(nowYear, span int) []yearProfile {
 			cp:        255 + 55*t, // 临界功率 255 → 310 W
 			vol:       0.62 + 0.45*t,
 			runs:      3 + int(2.4*t), // 每周 3 次 → 5 次（第 4 次起就排间歇）
+			marathon:  t >= 0.5,       // 练满一半年限后才开始跑全马
 		})
 		p := &out[len(out)-1]
 		p.ltHR = p.maxHR - 16
@@ -256,26 +264,35 @@ func seedProfile(g *gorm.DB, years []yearProfile) uint {
 		}))
 	}
 
-	// 比赛成绩见 seedRaceResults：**故意不给全马成绩** ——
-	// 全马预测会如实标「外推过远」，手册正好拍到那条警告。
+	// 比赛成绩见 seedRaceResults：跑全马的年份给全马成绩，其余年份不给 ——
+	// 两种预测形态演示库都能拍到（有依据 vs 如实标「外推距离远超已知成绩」）。
 	seedRaceResults(g, id, years)
 	return id
+}
+
+// raceItem 一条比赛成绩。
+type raceItem struct {
+	month, day int
+	distM      int
+	secs       int
+	name       string
 }
 
 func seedRaceResults(g *gorm.DB, id uint, years []yearProfile) {
 	for _, y := range years {
 		t := y.threshold
-		// 10K 比阈值快 18s/km，半马比阈值慢 12s/km，5K 快 30s/km
-		for _, it := range []struct {
-			month, day int
-			distM      int
-			secs       int
-			name       string
-		}{
+		// 10K 比阈值快 18s/km，半马慢 12s/km，5K 快 30s/km
+		items := []raceItem{
 			{3, 15, 10000, int(10 * (t - 18)), "示例城市 10K"},
 			{6, 21, 5000, int(5 * (t - 30)), "示例 5K 路跑"},
 			{11, 8, 21097, int(21.097 * (t + 12)), "示例半程马拉松"},
-		} {
+		}
+		if y.marathon {
+			// 全马成绩与比赛日活动的配速口径必须一致（阈值 +32s/km）：
+			// 两边对不上的话，预测页和 PB 页会互相打脸。
+			items = append(items, raceItem{11, 9, 42195, int(42.195 * (t + 32)), "示例马拉松"})
+		}
+		for _, it := range items {
 			must(store.CreateRaceResult(g, &store.RaceResultModel{
 				AthleteID: id,
 				Date:      fmt.Sprintf("%d-%02d-%02d", y.year, it.month, it.day),
@@ -321,17 +338,36 @@ func seedActivities(g *gorm.DB, r *rand.Rand, athleteID uint, today time.Time, y
 		if end.After(today) {
 			end = today
 		}
+		// 比赛日固定在 11 月 9 日（周日附近）；赛前 5 周是备赛期，长距离拉长。
+		raceDay := time.Date(y.year, 11, 9, 0, 0, 0, 0, time.Local)
 		week := 0
 		for day := firstMonday; !day.After(end); day = day.AddDate(0, 0, 7) {
 			week++
 			kinds, dists := weekPlan(y, week, r)
+			inRaceWeek := y.marathon && !day.After(raceDay) && raceDay.Before(day.AddDate(0, 0, 7))
+			buildUp := y.marathon && !inRaceWeek && day.Before(raceDay) &&
+				raceDay.Before(day.AddDate(0, 0, 36))
 			// 每年 1~2 次出差周，换到外省路线；年份越晚跑过的省越多
 			travel := week%9 == 5 || (week%13 == 3 && y.vol > 0.8)
 			for i, kind := range kinds {
 				if kind == "" || dists[i] <= 0 {
 					continue
 				}
-				rt := homeRoutes[int(dists[i]/1000)%len(homeRoutes)]
+				d := dists[i]
+				// 周六那课：比赛周换成全马比赛日，赛前 5 周拉长到 30km+
+				// （没有 30km+ 的长距离，"全马 PB"就只能是编出来的）。
+				if i == 5 && y.marathon {
+					switch {
+					case inRaceWeek:
+						kind, d = sRace, 42195
+					case buildUp:
+						d *= 1.55
+					}
+				}
+				rt := homeRoutes[int(d/1000)%len(homeRoutes)]
+				if kind == sRace {
+					rt = homeRoutes[0] // 比赛路线：城市平路环线
+				}
 				if travel && (i == len(kinds)-2 || i == len(kinds)-1) {
 					rt = travelRoutes[(y.year+i)%len(travelRoutes)]
 				}
@@ -345,7 +381,7 @@ func seedActivities(g *gorm.DB, r *rand.Rand, athleteID uint, today time.Time, y
 				if st.After(today) {
 					continue
 				}
-				act, stream := buildRun(r, y, rt, kind, dists[i], st)
+				act, stream := buildRun(r, y, rt, kind, d, st)
 				if _, err := store.CreateActivityWithStream(g, athleteID, act, stream, "import_fit", ""); err != nil {
 					log.Fatalf("写入活动失败 (%s %s): %v", st.Format("2006-01-02"), kind, err)
 				}
@@ -397,6 +433,13 @@ func seedActivities(g *gorm.DB, r *rand.Rand, athleteID uint, today time.Time, y
 // 这样手册能同时拍到设备分段与自动切两种来源。
 func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM float64, st time.Time) (core.Activity, core.Stream) {
 	segs := sessionPlan[kind]
+	// 心率映射用的强度基准。全马撞墙段是"配速掉了、心率顶住"（Pa:Hr 解耦的形状），
+	// 若让 HR 跟着掉速一起降就成了生理学反例，所以把最后一段的强度钉回前一段。
+	hrSegs := segs
+	if kind == sRace && len(segs) > 1 {
+		hrSegs = append([]seg{}, segs...)
+		hrSegs[len(hrSegs)-1].pace = segs[len(segs)-2].pace
+	}
 	paceAvg := weightedPace(segs, y.threshold)
 	n := int(distM/1000.0*paceAvg) / recSecs
 	if n < 40 {
@@ -438,10 +481,14 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 			segIdx++
 			segEnd += segs[segIdx].frac
 		}
-		pace := y.threshold + segs[segIdx].pace + gauss(r, 6)
+		paceJitter := gauss(r, 6)
+		pace := y.threshold + segs[segIdx].pace + paceJitter
 		if pace < 150 {
 			pace = 150
 		}
+		// 心率基准与配速同源同噪声：非比赛课两者完全相等（数据不变），
+		// 只有全马撞墙段会把强度钉回前一段，做出"配速掉、心率不掉"。
+		hrPace := y.threshold + hrSegs[segIdx].pace + paceJitter
 		speed := 3600.0 / pace
 
 		// 距离由速度积分。不能按均匀步长推进 —— 那会把课表的快慢结构在
@@ -455,7 +502,7 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 		// 轻松跑约 75% MaxHR、阈值约 89%、间歇约 97%。
 		// 之前那版阈值配速只算出 135 bpm，区间分布全挤在 Z1/Z2，
 		// 单课分析和区间图都失真。
-		pr := y.threshold / pace
+		pr := y.threshold / hrPace
 		ratio := clamp(0.66+(pr-0.85)*1.2, 0.55, 0.97)
 		hr := y.restHR + (y.maxHR-y.restHR)*ratio + (y.maxHR-y.restHR)*drift*frac + gauss(r, 2.5)
 		sr.HeartRate[i] = clamp(hr, y.restHR, y.maxHR)
@@ -497,16 +544,29 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 		Duration:  time.Duration(n*recSecs) * time.Second,
 		TimerSecs: n * recSecs, Distance: cum, ElevationGain: gain, HasStream: true,
 	}
-	if kind == sInt {
-		act.Laps = deviceLaps(sr, r)
+	switch kind {
+	case sInt:
+		act.Laps = deviceLaps(sr, r, []float64{0.25, 0.37, 0.48, 0.60, 0.71, 0.83, 1.0})
+	case sRace:
+		// 比赛表按 5km 自动圈 —— 跑者看马拉松分段基本都看 5K，
+		// 也顺便演示"设备圈来自自动 lap 而不是手动按"的形态。
+		act.Laps = deviceLaps(sr, r, every5Km(distM))
 	}
 	return act, sr
 }
 
-// deviceLaps 把间歇课切成设备圈（热身 / 正课与恢复交替 / 放松）。
-func deviceLaps(sr core.Stream, r *rand.Rand) []core.Lap {
+// every5Km 按 5km 一段给出比例边界（全马比赛表用）。
+func every5Km(distM float64) []float64 {
+	var out []float64
+	for k := 5000.0; k < distM; k += 5000 {
+		out = append(out, k/distM)
+	}
+	return append(out, 1.0)
+}
+
+// deviceLaps 按给定比例边界切设备圈。
+func deviceLaps(sr core.Stream, r *rand.Rand, bounds []float64) []core.Lap {
 	n := len(sr.DistanceM)
-	bounds := []float64{0.25, 0.37, 0.48, 0.60, 0.71, 0.83, 1.0}
 	laps := make([]core.Lap, 0, len(bounds))
 	prevD, prevI := 0.0, 0
 	for _, b := range bounds {
