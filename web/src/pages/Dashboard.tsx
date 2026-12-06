@@ -40,12 +40,24 @@ function fmtHours(secs: number): string {
 }
 
 function fmtClock(secs: number): string {
-  const h = Math.floor(secs / 3600)
-  const m = Math.floor((secs % 3600) / 60)
-  const s = Math.round(secs % 60)
+  // 先四舍五入到整秒再拆位，否则 59.6 秒会显示成 ":60" 且不向分钟进位
+  // （formatPace 有同样的坑，见 units.ts）。
+  const total = Math.round(secs)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
     : `${m}:${String(s).padStart(2, '0')}`
+}
+
+// PB 日期：只显示 MM/DD 在多年历史里会看不出是哪一年 —— 2019 年的 PB 显示成
+// "03/15"，看着像今年刚刷的。非本年才补年份，本年保持紧凑。
+function formatBestDate(unix: number): string {
+  const d = new Date(unix * 1000)
+  const opts: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit' }
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric'
+  return d.toLocaleDateString('zh-CN', opts)
 }
 
 // ---------- 统计卡片 ----------
@@ -510,10 +522,7 @@ function PersonalBestCard({ bests }: { bests: PersonalBest[] | null }) {
                 to={`/activities/${b.activityId}`}
                 className="ml-auto shrink-0 text-xs text-secondary hover:underline"
               >
-                {new Date(b.activityStart * 1000).toLocaleDateString('zh-CN', {
-                  month: '2-digit',
-                  day: '2-digit',
-                })}
+                {formatBestDate(b.activityStart)}
               </Link>
             </li>
           ))}
@@ -616,8 +625,11 @@ export default function DashboardPanel({
           {data.year} {t('overviewTitle')}
         </h2>
         <span className="text-xs text-muted-foreground">
-          {t('cumulative')} {formatDistance(data.totals.all.distanceM, unit)} ·{' '}
-          {data.totals.all.count} {t('times')}
+          {/* 这里必须用**选定年**的合计：标题写着「2026 年总览」，下面四张卡也是本年，
+              副标题却报全历史累计的话三者自相矛盾（8 年库上：标题 2026、副标题 16594km、
+              卡片 3016km）。全历史累计由资料卡负责，措辞是「累计」。 */}
+          {formatDistance(data.totals.year.distanceM, unit)} ·{' '}
+          {data.totals.year.count} {t('times')}
         </span>
         <button
           onClick={async () => {
