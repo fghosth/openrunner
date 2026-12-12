@@ -96,7 +96,6 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-    steps:
       - uses: actions/checkout@v4
         with:
           # fetch-depth: 0 —— Makefile 的 VERSION 是 `git describe --tags --always`。
