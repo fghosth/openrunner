@@ -92,9 +92,13 @@ export function paceUnit(unit: Unit): string {
  * 差值若写死 s/km，相邻两列就是两个单位 —— 这是实拍到过的错法。
  */
 export function formatPaceDelta(secsPerKm: number, unit: Unit): string {
-  if (!Number.isFinite(secsPerKm) || secsPerKm === 0) return '—'
+  if (!Number.isFinite(secsPerKm)) return '—'
   const v = unit === 'imperial' ? secsPerKm * KM_PER_MILE : secsPerKm
   const n = Math.round(v)
+  // 判 0 必须判**取整后**的值。判原值的话 0.3 s/km 会绕过它印成 `0s/km` ——
+  // 而那一行的配速和最快那行显示出来一模一样（实拍 09f-match.png 里两行都是
+  // 4:58，差值列却写 0s/km），读者只会当成 bug。取整后为 0 = 显示精度下没差别，如实给 —。
+  if (n === 0) return '—'
   // 服务端保证差值 ≥ 0（按配速升序排，最快那场恒为 0）；负数只可能是上游改了口径。
   return `${n > 0 ? '+' : ''}${n}s${paceUnit(unit)}`
 }

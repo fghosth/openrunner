@@ -85,6 +85,14 @@ describe('formatPaceDelta', () => {
     expect(formatPaceDelta(0, 'imperial')).toBe('—')
   })
 
+  it('取整后为 0 的差值也显示 —（实拍回归：两行配速都是 4:58 却印 0s/km）', () => {
+    // 0.3 s/km 四舍五入是 0。判原值的 0 会让它绕过守卫印成 `0s/km`，
+    // 而这一行配速显示出来与最快那行完全相同，读起来就是 bug。
+    expect(formatPaceDelta(0.3, 'metric')).toBe('—')
+    expect(formatPaceDelta(-0.3, 'metric')).toBe('—')
+    expect(formatPaceDelta(0.6, 'metric')).toBe('+1s/km')
+  })
+
   it('空值 / 非有限数回退为 —', () => {
     expect(formatPaceDelta(NaN, 'metric')).toBe('—')
     expect(formatPaceDelta(Infinity, 'metric')).toBe('—')
