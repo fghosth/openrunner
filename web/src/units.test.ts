@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDuration, formatPace } from './units'
+import { formatDuration, formatPace, formatPaceDelta } from './units'
 
 // 这两个函数是「先四舍五入再拆位」的关键路径。历史 bug：分开取整会产出
 // "5:60"（floor(359.6/60)=5、round(359.6-300)=60）且不向分钟进位——演示库的
@@ -63,5 +63,34 @@ describe('formatDuration', () => {
     expect(formatDuration(-5)).toBe('—')
     expect(formatDuration(NaN)).toBe('—')
     expect(formatDuration(Infinity)).toBe('—')
+  })
+})
+
+
+// 配速差是「两场配速之差」，不是配速本身：单位换算必须和 formatPace 一致，
+// 否则同路线对比表里配速列（英制 min/mi）与差值列（写死 s/km）单位打架。
+describe('formatPaceDelta', () => {
+  it('公制直接给 s/km，并带正号', () => {
+    expect(formatPaceDelta(12, 'metric')).toBe('+12s/km')
+    expect(formatPaceDelta(75.4, 'metric')).toBe('+75s/km')
+  })
+
+  it('英制按 KM_PER_MILE 换算成 s/mi，与 formatPace 同口径', () => {
+    // 12 s/km × 1.609344 = 19.31 s/mi → +19s/mi
+    expect(formatPaceDelta(12, 'imperial')).toBe('+19s/mi')
+  })
+
+  it('最快那场差值为 0，显示 —', () => {
+    expect(formatPaceDelta(0, 'metric')).toBe('—')
+    expect(formatPaceDelta(0, 'imperial')).toBe('—')
+  })
+
+  it('空值 / 非有限数回退为 —', () => {
+    expect(formatPaceDelta(NaN, 'metric')).toBe('—')
+    expect(formatPaceDelta(Infinity, 'metric')).toBe('—')
+  })
+
+  it('上游若改了口径下发负数，不会印出 "+-12"', () => {
+    expect(formatPaceDelta(-12, 'metric')).toBe('-12s/km')
   })
 })

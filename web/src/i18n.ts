@@ -734,7 +734,7 @@ const zh = {
     matchesNoMatch: '这条路线目前只有这一次记录。',
     matchesPlanned: '这是计划课，没有真实跑过的路线可对比。',
     matchesColRank: '名次',
-    matchesColDelta: '与最快差',
+    matchesColDelta: '比最快慢',
     versionTitle: '服务版本（构建时注入）',
 } as const
 
@@ -1440,7 +1440,7 @@ const en: Record<TKey, string> = {
     matchesNoMatch: 'This is the only recorded run of this route so far.',
     matchesPlanned: 'This is a planned session; there is no actual route to compare against.',
     matchesColRank: '#',
-    matchesColDelta: 'vs best',
+    matchesColDelta: 'slower than best',
     versionTitle: 'Server version (injected at build time)',
 }
 
