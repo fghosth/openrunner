@@ -83,6 +83,8 @@ jobs:
           npm ci --silent
           npx tsc -b --force
           npm run build
+      - name: 单元测试（vitest，配速/时长进位回归）
+        run: cd web && npx vitest run
       - name: lint（0 warning 门槛）
         # 与本地门禁同一条命令：oxlint 默认只在 error 时非零退出，
         # 不带 --deny-warnings 会让 CI 放行本地过不了的 warning。

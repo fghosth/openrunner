@@ -1,6 +1,6 @@
 .PHONY: build ui-dist run dev test vet clean check-ui check-ui-fresh help \
        docker-build docker-up docker-down docker-logs docker-ps docker-clean docker-rm e2e \
-       backup golden-check demo-db demo-run manual-shots
+       backup golden-check demo-db demo-run manual-shots test-web
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -66,7 +66,7 @@ help:
 	@echo "  make ui-dist       仅构建前端并复制到 server/web/dist"
 	@echo "  make build         仅构建 Go 单二进制 -> dist/openrunner（前端源码更新时会拒绝）"
 	@echo "  make run           启动（要求已 make ui-dist）"
-	@echo "  make test          运行 core 与 server 的全部测试 + vet"
+	@echo "  make test          运行 core、server 与 web 单测 + vet"
 	@echo "  make clean         删除 dist/ 与 data/"
 	@echo "  make e2e           前端冒烟测试（自起隔离实例，五页面 + 无 JS 错误）"
 	@echo "  make backup        备份仓库 + 数据库快照到第二块盘，并验证可恢复"
@@ -83,9 +83,14 @@ help:
 	@echo "  make docker-rm     删除本地镜像（不动数据）"
 	@echo "  make docker-clean  停止并删除数据卷 —— 需加 CONFIRM=1"
 
-test: ref-test
+test: ref-test test-web
 	cd core && go test ./... && go vet ./...
 	go test ./... && go vet ./...
+
+# web 单元测试（vitest）：纯函数回归（配速/时长的进位、单位换算），无需浏览器。
+# 挂在 make test 里与 Go 测试同一道闸；只跑 src/ 下 *.test.ts，不碰 e2e/ 的 playwright。
+test-web:
+	cd web && npx vitest run
 
 # 参照实现（scripts/goldenlib.py）的自测：用解析真值与数学恒等式钉住它自己。
 # 没有这一层，「Go 与参照一致」什么都证明不了——两边同错时它也全绿（W'bal 就是这么

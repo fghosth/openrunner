@@ -12,6 +12,7 @@ import PaceZoneEditor from './PaceZoneEditor'
 import CoachPacesCard from './CoachPacesCard'
 import CsZoneEditor from './CsZoneEditor'
 import ManualActivityForm from './ManualActivityForm'
+import AccountSettings from './AccountSettings'
 import PlatformSettings from './PlatformSettings'
 import RaceResultsEditor from './RaceResultsEditor'
 import { readActiveAthlete, writeActiveAthlete } from '../athlete'
@@ -558,6 +559,10 @@ t('settingsRecomputeResult', { total: r.total, computed: r.computed, skipped: r.
 
       <Group title={t('settingsGroupReference')} hint={t('settingsGroupReferenceHint')}>
         <CoachPacesCard />
+      </Group>
+
+      <Group title={t('settingsGroupAccount')} hint={t('settingsGroupAccountHint')}>
+        <AccountSettings onError={onError} />
       </Group>
     </main>
   )

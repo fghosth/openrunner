@@ -8,6 +8,10 @@ type UserModel struct {
 	ID           uint   `gorm:"primaryKey" json:"id"`
 	Username     string `gorm:"uniqueIndex;size:64" json:"username"`
 	PasswordHash string `gorm:"size:128" json:"-"`
+	// PasswordChangedAt 是最近一次改密的 Unix 秒（0 = 从未改密）。
+	// ParseToken 用它吊销改密前签发的 token —— 换密码必须真的把旧凭证作废。
+	// default:0 让既有库 ALTER TABLE 时回填 0 而不是 NULL。
+	PasswordChangedAt int64 `gorm:"default:0" json:"-"`
 }
 
 // SecretModel 应用级密钥（如 JWT 签名密钥），重启后 token 仍有效。永不出 API。

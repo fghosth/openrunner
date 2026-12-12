@@ -84,6 +84,24 @@ export function paceUnit(unit: Unit): string {
   return unit === 'imperial' ? '/mi' : '/km'
 }
 
+/** 配速**差**（输入 secs/km 的差值）→ 带单位的增量文本，如 `+12s/km`。
+ *
+ * 为什么不复用 formatPace：formatPace 输出的是**配速本身**的 mm:ss，
+ * 而这里是两场配速之差（几秒到几十秒），套 mm:ss 会读成「1 分钟」。
+ * 单位换算必须与 formatPace 同步：同路线对比表的配速列在英制下是 min/mi，
+ * 差值若写死 s/km，相邻两列就是两个单位 —— 这是实拍到过的错法。
+ */
+export function formatPaceDelta(secsPerKm: number, unit: Unit): string {
+  if (!Number.isFinite(secsPerKm)) return '—'
+  const v = unit === 'imperial' ? secsPerKm * KM_PER_MILE : secsPerKm
+  const n = Math.round(v)
+  // 判 0 必须判**取整后**的值。判原值的话 0.3 s/km 会绕过它印成 `0s/km` ——
+  // 而那一行的配速和最快那行显示出来一模一样（实拍 09f-match.png 里两行都是
+  // 4:58，差值列却写 0s/km），读者只会当成 bug。取整后为 0 = 显示精度下没差别，如实给 —。
+  if (n === 0) return '—'
+  // 服务端保证差值 ≥ 0（按配速升序排，最快那场恒为 0）；负数只可能是上游改了口径。
+  return `${n > 0 ? '+' : ''}${n}s${paceUnit(unit)}`
+}
 /** 爬升（米）→ 带单位。 */
 export function formatElevation(meters: number, unit: Unit): string {
   if (unit === 'imperial') return `${(meters * FT_PER_M).toFixed(0)} ft`

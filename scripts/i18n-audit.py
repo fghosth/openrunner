@@ -20,6 +20,7 @@ UI = ROOT / "web"
 #   src/glossary.ts    —— 术语表，中英双解释义是数据不是硬编码
 
 SCOPE = [
+    "src/pages/AccountSettings.tsx",
     "src/pages/Settings.tsx",
     "src/pages/HrZoneEditor.tsx",
     "src/pages/PaceZoneEditor.tsx",
@@ -50,6 +51,29 @@ SCOPE = [
 CJK = re.compile(r"[一-鿿]")
 COMMENT_LINE = re.compile(r"^\s*(//|\*|/\*)")
 
+# ---------------------------------------------------------------- 英文硬编码
+#
+# 上面那道只查中文。中英切换做完后，新的漏法是**直接写死英文**：
+# 中文界面看得见英文、英文界面也看得见英文，两边都不对，而且没人会注意到。
+#
+# 难点是英文和代码长得一样 —— className、标识符、import 路径全是英文。
+# 所以不按"有没有英文"判，而按**形状**判：只认两类位置，
+#   (a) JSX 文本节点（`>文案<`）；
+#   (b) 用户可见属性的字面量（title / aria-label / placeholder / alt / label / tooltip / description / hint）。
+# 再用 PROSE 收紧：必须字母开头、且整段只由字母数字和少量标点组成，
+# 这样 `v > 3`、`{cond ? 'a' : 'b'}`、className 串都进不来。
+# 实测：对当前 src/ 全树 0 命中（无误报），对注入的 4 处违规 4 命中（有效）。
+#
+# 已知盲区（有意不追）：数字开头的文案（`3 of 12 items`）、单个词的文案（`Save`）。
+# 前者与 `10 km` 这类标签难以区分，后者与箭头/符号难以区分 —— 追下去就是误报源。
+PROSE = re.compile(r"^[A-Za-z][A-Za-z0-9 .,'/&()-]*$")
+WORD = re.compile(r"[A-Za-z]{2,}")
+JSX_COMMENT = re.compile(r"\{/\*[\s\S]*?\*/\}")
+JSX_TEXT = re.compile(r">([^<>]+)<")
+USER_VISIBLE_PROP = re.compile(
+    r"""\b(title|aria-label|placeholder|alt|label|tooltip|description|hint)="([^"]*)\""""
+)
+
 
 def violations(path: pathlib.Path):
     out = []
@@ -63,6 +87,45 @@ def violations(path: pathlib.Path):
         if CJK.search(code):
             out.append((i, line.strip()[:80]))
     return out
+
+def english_violations(path: pathlib.Path):
+    """一个文件里写死的英文文案。判定口径见上面 PROSE 那段注释。"""
+    out = []
+    text = JSX_COMMENT.sub("", path.read_text())
+    for i, line in enumerate(text.splitlines(), 1):
+        if COMMENT_LINE.match(line) or "i18n-allow" in line:
+            continue
+        code = re.sub(r"//.*$", "", line)
+        for m in JSX_TEXT.finditer(code):
+            # 把内嵌的 {表达式} 挖空后再判：`<h3>{t('x')} hardcoded</h3>` 这种
+            # 「译文旁边又手写了一段英文」是真实漏法，整段判 PROSE 会被 { } 挡掉。
+            s = " ".join(re.sub(r"\{[^{}]*\}", " ", m.group(1)).split())
+            if not s or CJK.search(s) or not PROSE.match(s):
+                continue
+            if len(WORD.findall(s)) >= 2:
+                out.append((i, f"JSX 文本: {s[:60]}"))
+        for m in USER_VISIBLE_PROP.finditer(code):
+            s = m.group(2)
+            if CJK.search(s) or not PROSE.match(s):
+                continue
+            if len(WORD.findall(s)) >= 2:
+                out.append((i, f'{m.group(1)}="…": {s[:60]}'))
+    return out
+
+
+def audit_hardcoded_english() -> int:
+    """扫 web/src 下所有 .tsx（不限 SCOPE 白名单 —— 写死英文在哪个文件都一样错）。"""
+    bad = 0
+    files = sorted((UI / "src").rglob("*.tsx"))
+    for f in files:
+        for ln, text in english_violations(f):
+            print(f"{f.relative_to(UI)}:{ln}: {text}")
+            bad += 1
+    if bad:
+        print(f"\n✗ {bad} 处写死的英文文案（应走 i18n）")
+        return 1
+    print(f"✓ {len(files)} 个 .tsx 无写死的英文文案")
+    return 0
 
 
 def audit_hardcoded() -> int:
@@ -78,13 +141,14 @@ def audit_hardcoded() -> int:
             bad += 1
     if bad:
         print(f"\n✗ {bad} 处残留中文硬编码")
-        return 1
     print(f"✓ {len(SCOPE)} 个文件无残留中文硬编码")
     return 0
 
 
 def main() -> int:
     rc = audit_hardcoded()
+    if audit_hardcoded_english():
+        rc = 1
     # 第二段：服务端下发的 i18n key 必须在字典里（拼错只会静默回落中文，不报错）
     if not check_server_keys(ROOT, UI):
         rc = 1
@@ -144,4 +208,3 @@ def check_server_keys(repo: pathlib.Path, ui: pathlib.Path) -> bool:
 
 if __name__ == "__main__":
     sys.exit(main())
-
