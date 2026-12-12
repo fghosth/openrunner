@@ -14,7 +14,7 @@ import {
   type PBPayloadT,
   type SplitsPayloadT,
 } from '../api'
-import { formatDistance, formatDuration, formatPace, paceUnit, useUnit } from '../units'
+import { formatDistance, formatDuration, formatPace, formatPaceDelta, paceUnit, useUnit } from '../units'
 import { readActiveAthlete } from '../athlete'
 import { useLocale } from '../i18n'
 import { joinRefs, useNarrowWidth } from '../useNarrow'
@@ -294,7 +294,12 @@ export function MatchesBlock({ activityId }: { activityId: number }) {
   return (
     <AnalysisCard
       title={t('matchesTitle')}
-      note={t('matchesCount', { n: data.count, rank: data.rank })}
+      // 把「最快是谁、多快」写进小标题：否则「与最快差」这一列没有参照物，
+      // 读者只能猜"差的是时间还是配速"。顺带让 matchesBest 这个 key 不再是死代码。
+      note={`${t('matchesCount', { n: data.count, rank: data.rank })} · ${t('matchesBest', {
+        pace: formatPace(data.best.paceSecsPerKm, unit) + paceUnit(unit),
+        date: data.best.date,
+      })}`}
     >
       <table className="w-full text-sm">
         <thead>
@@ -322,7 +327,8 @@ export function MatchesBlock({ activityId }: { activityId: number }) {
               </td>
               <td className="py-1 font-mono">{formatPace(m.paceSecsPerKm, unit)}</td>
               <td className="py-1 font-mono text-muted-foreground">
-                {m.deltaVsBestPaceSecs === 0 ? '—' : `+${Math.round(m.deltaVsBestPaceSecs)}s/km`}
+                {/* 单位跟着 unit 走：旁边配速列在英制下是 min/mi，差值写死 s/km 会让相邻两列打架 */}
+                {formatPaceDelta(m.deltaVsBestPaceSecs, unit)}
               </td>
             </tr>
           ))}

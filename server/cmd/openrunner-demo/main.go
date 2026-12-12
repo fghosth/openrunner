@@ -464,8 +464,12 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 	if rt.hilly {
 		altBase = 45.0
 	}
-	prevAlt := altBase
-	gain := 0.0
+	// 地形参数（票 22）：爬升必须由地形决定，而不是逐点独立噪声累加出的随机游走。
+	// 平路波长长、振幅小；丘陵波波短、振幅大。地形按「已跑距离」展开（见下方 alt）。
+	wavelength, wavelength2, amp := 3500.0, 1400.0, 3.0
+	if rt.hilly {
+		wavelength, wavelength2, amp = 2200.0, 880.0, 26.0
+	}
 	drift := 0.04
 	if kind == sLong {
 		drift = 0.11 // 长距离漂移更大 → 单课分析会如实标「偏大」
@@ -514,14 +518,12 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 		// 步幅 0.56 m（步数翻倍 → 步幅减半）这种一眼假的数据。
 		sr.Cadence[i] = clamp(84+(speed-10)*1.1+gauss(r, 1.2), 75, 100)
 
-		alt := altBase + 6*math.Sin(frac*math.Pi*2) + gauss(r, 0.8)
-		if rt.hilly {
-			alt = altBase + 26*math.Sin(frac*math.Pi*7) + gauss(r, 1.2)
-		}
-		if alt > prevAlt {
-			gain += alt - prevAlt
-		}
-		prevAlt = alt
+		// 地形按**已跑距离** cum 展开：同一路线跑得更远就翻过更多起伏，爬升随距离
+		// 增长、gain/distance 对给定路线类型近似常数。两条不可通约波长的正弦叠加
+		// 避免过于周期化。旧模型在此逐点叠加独立 gauss，爬升累加的是随机游走 ——
+		// 越长的平路跑爬升越高、与地形无关（票 22），故移除逐点噪声。
+		alt := altBase + amp*(0.72*math.Sin(2*math.Pi*cum/wavelength)+
+			0.28*math.Sin(2*math.Pi*cum/wavelength2+1.3))
 		sr.AltitudeM[i] = alt
 
 		// 位置推进：circle 匀速转向闭合；outback 前半程去、后半程原路返
@@ -539,6 +541,23 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 		sr.Longitude[i] = lon
 	}
 
+	// 整场爬升 = 相邻采样点正向增量之和。与 deviceLaps 的分圈爬升用同一前缀和口径，
+	// 保证 Σ分圈爬升恒等于整场爬升（票 18）。
+	gain := positiveGainPrefix(sr.AltitudeM)[n-1]
+	// 量级断言（票 22）：爬升必须由地形决定。平路/丘陵爬升率是干净双峰
+	// （>5km 的课里平路 <3、丘陵 >=15 m/km，中间无过渡带）；若回退成噪声主导，
+	// 平路会冲到 15+ m/km，这里立刻炸。只对 >5km 断言 —— 更短的课受地形相位
+	// 影响爬升率波动大，不是噪声回退的信号。
+	if distM > 5000 {
+		perKm := gain / (distM / 1000)
+		if !rt.hilly && perKm > 8 {
+			log.Fatalf("平路爬升率 %.1f m/km 超上限（票 22：噪声回退？）", perKm)
+		}
+		if rt.hilly && perKm < 8 {
+			log.Fatalf("丘陵爬升率 %.1f m/km 过低（票 22：地形没生效？）", perKm)
+		}
+	}
+
 	act := core.Activity{
 		Sport: core.SportRun, StartTime: st,
 		Duration:  time.Duration(n*recSecs) * time.Second,
@@ -546,13 +565,41 @@ func buildRun(r *rand.Rand, y yearProfile, rt route, kind sessionKind, distM flo
 	}
 	switch kind {
 	case sInt:
-		act.Laps = deviceLaps(sr, r, []float64{0.25, 0.37, 0.48, 0.60, 0.71, 0.83, 1.0})
+		act.Laps = deviceLaps(sr, []float64{0.25, 0.37, 0.48, 0.60, 0.71, 0.83, 1.0})
 	case sRace:
 		// 比赛表按 5km 自动圈 —— 跑者看马拉松分段基本都看 5K，
 		// 也顺便演示"设备圈来自自动 lap 而不是手动按"的形态。
-		act.Laps = deviceLaps(sr, r, every5Km(distM))
+		act.Laps = deviceLaps(sr, every5Km(distM))
+	}
+	// 自洽断言：分圈爬升之和必须等于整场爬升（同一前缀和口径，票 18）。失配说明
+	// 切圈或海拔有一处被改后不再自洽 —— 宁可这里炸掉，也不要产出互相打架的截图。
+	if len(act.Laps) >= 2 {
+		sum := 0.0
+		for _, l := range act.Laps {
+			sum += l.ElevationM
+		}
+		if math.Abs(sum-act.ElevationGain) > 0.01*act.ElevationGain+0.01 {
+			log.Fatalf("分圈爬升之和 %.3f 与整场 %.3f 失配（%s %s）", sum, act.ElevationGain, kind, st.Format("2006-01-02"))
+		}
 	}
 	return act, sr
+}
+
+// positiveGainPrefix 返回「累计爬升」前缀和：prefix[k] = Σ_{j=1..k} max(0, alt[j]-alt[j-1])。
+// 整场爬升 = prefix[n-1]；某一圈（采样点 prevI..idx）的爬升 = prefix[idx]-prefix[prevI]。
+// 整场与分圈共用这一口径，Σ分圈恒等于整场（票 18）。不含 alt[0] 相对基准的那一段
+// （没有前一个采样点）—— 整场与分圈同样不含，故仍自洽。
+func positiveGainPrefix(alt []float64) []float64 {
+	pref := make([]float64, len(alt))
+	for i := 1; i < len(alt); i++ {
+		d := alt[i] - alt[i-1]
+		if d > 0 {
+			pref[i] = pref[i-1] + d
+		} else {
+			pref[i] = pref[i-1]
+		}
+	}
+	return pref
 }
 
 // every5Km 按 5km 一段给出比例边界（全马比赛表用）。
@@ -565,8 +612,13 @@ func every5Km(distM float64) []float64 {
 }
 
 // deviceLaps 按给定比例边界切设备圈。
-func deviceLaps(sr core.Stream, r *rand.Rand, bounds []float64) []core.Lap {
+//
+// 分圈爬升从**同一条海拔流**按圈累加（前缀和差），与整场爬升同口径，Σ分圈恒等于
+// 整场（票 18）。最后走 core.CleanLaps 归一化，与生产摄取路径（ingest/fit.go、
+// ingest/xml.go 都以 CleanLaps 收尾）保持同构 —— 演示库不该绕过生产规则。
+func deviceLaps(sr core.Stream, bounds []float64) []core.Lap {
 	n := len(sr.DistanceM)
+	pref := positiveGainPrefix(sr.AltitudeM)
 	laps := make([]core.Lap, 0, len(bounds))
 	prevD, prevI := 0.0, 0
 	for _, b := range bounds {
@@ -582,14 +634,11 @@ func deviceLaps(sr core.Stream, r *rand.Rand, bounds []float64) []core.Lap {
 			DistanceM:  sr.DistanceM[idx] - prevD,
 			Secs:       float64((idx - prevI) * recSecs),
 			AvgHr:      mean(sr.HeartRate[prevI : idx+1]),
-			ElevationM: math.Abs(gauss(r, 3)),
+			ElevationM: pref[idx] - pref[prevI],
 		})
 		prevD, prevI = sr.DistanceM[idx], idx
 	}
-	if len(laps) < 2 {
-		return nil
-	}
-	return laps
+	return core.CleanLaps(laps)
 }
 
 func buildRide(r *rand.Rand, st time.Time) (core.Activity, core.Stream) {
@@ -622,8 +671,10 @@ func buildRide(r *rand.Rand, st time.Time) (core.Activity, core.Stream) {
 // 演示库需要它才能拍到赛事日历页的完整形态（含「田协尚未公布 + 补录」那条提示）。
 func copyPublicRaces(g *gorm.DB, src string) {
 	if _, err := os.Stat(src); err != nil {
-		log.Printf("赛历源库不存在，跳过复制: %v", err)
-		return
+		// --copy-races 是显式指定的：源库不在就是调用方给错了路径。
+		// 不能静默降级成「赛历空着继续」——手册第 06 章整章依赖赛历，
+		// 空着拍出来的截图是错的，而且没有任何失败信号（票 16）。
+		log.Fatalf("--copy-races 指定的赛历源库不存在: %s (%v)", src, err)
 	}
 	if err := g.Exec(`ATTACH DATABASE ? AS src`, src).Error; err != nil {
 		log.Printf("ATTACH 赛历库失败: %v", err)

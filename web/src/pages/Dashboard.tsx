@@ -18,7 +18,7 @@ import CalendarWidget from './CalendarWidget'
 import CoachWeekPanel from './CoachWeekPanel'
 import { readActiveAthlete } from '../athlete'
 import { sportNames } from '../format'
-import { formatDistance, formatElevation, formatPace, paceUnit, useUnit } from '../units'
+import { formatDistance, formatDuration, formatElevation, formatPace, paceUnit, useUnit } from '../units'
 import { useLocale, useServerText } from '../i18n'
 import { CURRENT_YEAR } from '../clock'
 import { exportCardPng } from '../exportCard'
@@ -37,18 +37,6 @@ import { GT } from '../glossary-term'
 function fmtHours(secs: number): string {
   const h = secs / 3600
   return h >= 100 ? h.toFixed(0) : h.toFixed(1)
-}
-
-function fmtClock(secs: number): string {
-  // 先四舍五入到整秒再拆位，否则 59.6 秒会显示成 ":60" 且不向分钟进位
-  // （formatPace 有同样的坑，见 units.ts）。
-  const total = Math.round(secs)
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  return h > 0
-    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-    : `${m}:${String(s).padStart(2, '0')}`
 }
 
 // PB 日期：只显示 MM/DD 在多年历史里会看不出是哪一年 —— 2019 年的 PB 显示成
@@ -512,7 +500,7 @@ function PersonalBestCard({ bests }: { bests: PersonalBest[] | null }) {
             <li key={b.label} className="flex items-baseline gap-2 text-sm">
               <span className="w-10 shrink-0 text-muted-foreground">{serverText(b.labelKey, b.label)}</span>
               <span className="font-mono font-semibold text-foreground">
-                {fmtClock(b.seconds)}
+                {formatDuration(b.seconds)}
               </span>
               <span className="text-xs text-muted-foreground">
                 {formatPace(b.paceSecsPerKm, unit)}
