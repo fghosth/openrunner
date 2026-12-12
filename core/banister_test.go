@@ -277,21 +277,37 @@ func TestFitBanisterFitTauFlagsUnidentifiable(t *testing.T) {
 
 func TestFitBanisterFitTauNeverWorseThanFixed(t *testing.T) {
 	// 搜索以固定 τ 的 RMSE 为下界起点，只接受严格更优的格点，
-	// 所以拟合 τ 永远不会让拟合质量变差 —— 但"永远"只在浮点精度内成立。
-	//
-	// 容差不能取 1e-12：Banister 的负荷来自 map（banister.go:92 的 accumulated
-	// 与 :156 的 dailyLoads→lws），Go 故意随机化 map 遍历顺序，于是同一组输入的
-	// float64 求和末位每次都不同。这里 RMSE 量级只有 4e-13，与噪声同阶。
-	// 实测（60 次连跑，fitted-fixed 的最大正偏差）= 1.5887594880542153e-12，
-	// 原来的 1e-12 正好卡在噪声底下 —— 本机 8 次翻车 2 次，CI 上也拍到过
-	// "1.7305763922616842e-12 > 4.0649558652082254e-13"。
-	// 取 1e-9：比实测噪声大三个数量级，又比任何有意义的退化小七个数量级。
-	const rmseNoiseFloor = 1e-9
+	// 所以拟合 τ 永远不会让拟合质量变差。这里用**精确** <=、不留容差：
+	// 求和顺序已在 prepBanister / accumulated 里按天规范化，同一组输入逐位确定。
+	// 留容差反而会把"顺序噪声回来了"悄悄放过去 —— 这里曾经写的是 +1e-12，
+	// 而当时 map 顺序噪声实测区间 [-1.44e-12, +1.99e-12]，正好盖住判据，
+	// 于是本机 8 次翻车 2 次、CI 也拍到过。排序后 200 次连跑最大正偏差恰好为 0。
 	loads, races := banisterSynth(5.0, 0.08, 0.05, 45.0, 15.0)
 	fixed := FitBanisterWeighted(loads, races, 45, 15, 0)
 	fitted := FitBanisterFitTau(loads, races, 0)
-	if fitted.RMSE > fixed.RMSE+rmseNoiseFloor {
+	if fitted.RMSE > fixed.RMSE {
 		t.Fatalf("拟合 τ 反而变差: %v > %v", fitted.RMSE, fixed.RMSE)
+	}
+}
+
+// TestBanisterOutputIsDeterministic 钉住「同一组输入 → 逐位相同的输出」。
+//
+// 为什么单独一个用例：Banister 的负荷是 map，Go 故意随机化遍历顺序。一旦有人
+// 把排序改回裸 range（或新加一处 map 求和），上面那条 <= 只会偶尔红一次、
+// 看起来像机器慢，很难归因。这里连跑多次直接判逐位相等，坏了立刻指名。
+func TestBanisterOutputIsDeterministic(t *testing.T) {
+	loads, races := banisterSynth(5.0, 0.08, 0.05, 60.0, 18.0)
+	want := FitBanisterFitTau(loads, races, 0)
+	first := want.Predict("2026-06-15")
+	for i := 0; i < 50; i++ {
+		got := FitBanisterFitTau(loads, races, 0)
+		if got.RMSE != want.RMSE || got.P0 != want.P0 || got.K1 != want.K1 ||
+			got.K2 != want.K2 || got.Tau1 != want.Tau1 || got.Tau2 != want.Tau2 {
+			t.Fatalf("第 %d 次拟合与首次逐位不同:\n got=%v\nwant=%v", i+1, got, want)
+		}
+		if p := got.Predict("2026-06-15"); p != first {
+			t.Fatalf("第 %d 次 Predict 与首次逐位不同: %v vs %v", i+1, p, first)
+		}
 	}
 }
 

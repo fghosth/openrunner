@@ -88,13 +88,24 @@ func dayIndex(date string) (float64, bool) {
 
 // accumulated 计算某日之前的指数加权累积负荷（严格早于该日）。
 func accumulated(daily map[string]float64, day float64, tau float64) float64 {
-	sum := 0.0
+	// 先收集再按天排序：map 遍历顺序被 Go 随机化，直接 range 求和会让同一组
+	// 输入每次算出的末位不同（Predict 走这里，预测值会跟着抖）。排序后求和顺序唯一。
+	type dw struct {
+		idx float64
+		w   float64
+	}
+	items := make([]dw, 0, len(daily))
 	for d, w := range daily {
 		idx, ok := dayIndex(d)
 		if !ok || idx >= day || w <= 0 {
 			continue
 		}
-		sum += w * math.Exp(-(day-idx)/tau)
+		items = append(items, dw{idx, w})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].idx < items[j].idx })
+	sum := 0.0
+	for _, it := range items {
+		sum += it.w * math.Exp(-(day-it.idx)/tau)
 	}
 	return sum
 }
@@ -161,6 +172,12 @@ func prepBanister(dailyLoads map[string]float64, races []RacePoint, lambdaDays f
 			lws = append(lws, lw{d, w})
 		}
 	}
+	// 必须排序：Go 故意随机化 map 遍历顺序，不排的话同一组输入每次算出的
+	// float64 末位都不同（实测 RMSE 抖动区间 [-1.44e-12, +1.99e-12]，与无噪
+	// 合成数据的残差同阶）。这里排一次，τ 网格里所有格点因此共用同一求和顺序，
+	// golden 对照的 same_grid（容差 1e-9）不再可能因顺序噪声翻档。
+	// 代价实测 0.5µs/次 fit，拟合本身 15.6ms。
+	sort.Slice(lws, func(i, j int) bool { return lws[i].d < lws[j].d })
 	p := banisterPrep{n: len(ps)}
 	for _, v := range ps {
 		var ag, ww []float64
