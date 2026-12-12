@@ -96,7 +96,15 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
+    steps:
       - uses: actions/checkout@v4
+        with:
+          # fetch-depth: 0 —— Makefile 的 VERSION 是 `git describe --tags --always`。
+          # actions/checkout 默认 fetch-depth: 1 是浅克隆、拿不到 tag，describe 于是退化成
+          # 短 SHA，「侧边栏显示服务版本号」那条 e2e（断言 /^v\d+\.\d+\.\d+/）必红 ——
+          # 它在 main 上红了 5 天没人发现，就是因为每次的红都被当成"又是环境问题"。
+          # 这条 job 测的正是生产形态的版本注入，版本号得是真的。
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
