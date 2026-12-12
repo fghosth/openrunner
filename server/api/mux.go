@@ -21,6 +21,9 @@ func NewMux(db *gorm.DB, version string, spa http.Handler) http.Handler {
 	// 认证端点限流（票 06）：login 5 次/分钟、setup 1 次/分钟，按 IP 分桶
 	mux.Handle("POST /api/auth/setup", rateLimitAuth(newRateLimiter(1, 1), handleAuthSetup(db)))
 	mux.Handle("POST /api/auth/login", rateLimitAuth(newRateLimiter(5, 5), handleAuthLogin(db)))
+	// 改密：先 requireAuth（只有已登录者能改自己的密码），再按 IP 限流。
+	// 顺序有意如此 —— 若限流在外层，未登录的请求也能消耗配额，反而能用来耗干受害者的桶。
+	mux.Handle("POST /api/auth/password", requireAuth(db, rateLimitAuth(newRateLimiter(5, 5), handleAuthChangePassword(db))))
 
 	mux.HandleFunc("GET /api/athletes", requireAuth(db, handleAthleteList(db)))
 	mux.HandleFunc("POST /api/athletes", requireAuth(db, handleAthleteCreate(db)))

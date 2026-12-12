@@ -215,6 +215,17 @@ export const auth = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }),
+  /**
+   * 修改当前登录账号的密码。
+   * 服务端会吊销改密前签发的所有 token（含当前这枚），所以调用方**必须**
+   * 用返回的 token 覆盖本地凭证，否则下一次请求就 401。
+   */
+  changePassword: (oldPassword: string, newPassword: string) =>
+    authedFetch<{ token: string }>('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldPassword, newPassword }),
+    }),
 }
 
 export type ObservedHr = {
