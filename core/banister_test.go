@@ -277,11 +277,20 @@ func TestFitBanisterFitTauFlagsUnidentifiable(t *testing.T) {
 
 func TestFitBanisterFitTauNeverWorseThanFixed(t *testing.T) {
 	// 搜索以固定 τ 的 RMSE 为下界起点，只接受严格更优的格点，
-	// 所以拟合 τ 永远不会让拟合质量变差。
+	// 所以拟合 τ 永远不会让拟合质量变差 —— 但"永远"只在浮点精度内成立。
+	//
+	// 容差不能取 1e-12：Banister 的负荷来自 map（banister.go:92 的 accumulated
+	// 与 :156 的 dailyLoads→lws），Go 故意随机化 map 遍历顺序，于是同一组输入的
+	// float64 求和末位每次都不同。这里 RMSE 量级只有 4e-13，与噪声同阶。
+	// 实测（60 次连跑，fitted-fixed 的最大正偏差）= 1.5887594880542153e-12，
+	// 原来的 1e-12 正好卡在噪声底下 —— 本机 8 次翻车 2 次，CI 上也拍到过
+	// "1.7305763922616842e-12 > 4.0649558652082254e-13"。
+	// 取 1e-9：比实测噪声大三个数量级，又比任何有意义的退化小七个数量级。
+	const rmseNoiseFloor = 1e-9
 	loads, races := banisterSynth(5.0, 0.08, 0.05, 45.0, 15.0)
 	fixed := FitBanisterWeighted(loads, races, 45, 15, 0)
 	fitted := FitBanisterFitTau(loads, races, 0)
-	if fitted.RMSE > fixed.RMSE+1e-12 {
+	if fitted.RMSE > fixed.RMSE+rmseNoiseFloor {
 		t.Fatalf("拟合 τ 反而变差: %v > %v", fitted.RMSE, fixed.RMSE)
 	}
 }
